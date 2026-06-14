@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 
 	"forma/internal/agent"
-	"forma/internal/memory"
 	"forma/internal/mcp"
+	"forma/internal/memory"
 	"forma/internal/registry"
 )
 

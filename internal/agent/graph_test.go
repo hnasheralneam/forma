@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"forma/internal/memory"
 	"forma/internal/registry"
 	"net/http"
@@ -29,30 +30,48 @@ func TestRunAgentLoop(t *testing.T) {
 		}
 
 		callCount++
-		var resp ChatResponse
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, _ := w.(http.Flusher)
+
+		writeChunk := func(chunk ChatCompletionChunk) {
+			data, _ := json.Marshal(chunk)
+			fmt.Fprintf(w, "data: %s\n\n", data)
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
 
 		if callCount == 1 {
-			// First call: Request the test_echo tool
-			resp.Choices = []struct {
-				Message Message `json:"message"`
-			}{
+			// First call: Request the test_echo tool, streamed in pieces
+			writeChunk(ChatCompletionChunk{Choices: []struct {
+				Index        int        `json:"index"`
+				Delta        ChunkDelta `json:"delta"`
+				FinishReason *string    `json:"finish_reason"`
+			}{{Index: 0, Delta: ChunkDelta{Role: "assistant", Content: "Let me check that using the echo tool."}}}})
+
+			writeChunk(ChatCompletionChunk{Choices: []struct {
+				Index        int        `json:"index"`
+				Delta        ChunkDelta `json:"delta"`
+				FinishReason *string    `json:"finish_reason"`
+			}{{Index: 0, Delta: ChunkDelta{ToolCalls: []map[string]any{
 				{
-					Message: Message{
-						Role:    "assistant",
-						Content: "Let me check that using the echo tool.",
-						ToolCalls: []ToolCall{
-							{
-								ID:   "call_123",
-								Type: "function",
-								Function: ToolFunction{
-									Name:      "test_echo",
-									Arguments: `{"msg":"test message"}`,
-								},
-							},
-						},
+					"index": 0,
+					"id":    "call_123",
+					"type":  "function",
+					"function": map[string]any{
+						"name":      "test_echo",
+						"arguments": `{"msg":"test message"}`,
 					},
 				},
-			}
+			}}}}})
+
+			finish := "tool_calls"
+			writeChunk(ChatCompletionChunk{Choices: []struct {
+				Index        int        `json:"index"`
+				Delta        ChunkDelta `json:"delta"`
+				FinishReason *string    `json:"finish_reason"`
+			}{{Index: 0, FinishReason: &finish}}})
 		} else {
 			// Second call: Return final text answer verifying tool response
 			lastMsg := reqBody.Messages[len(reqBody.Messages)-1]
@@ -60,20 +79,24 @@ func TestRunAgentLoop(t *testing.T) {
 				t.Errorf("Expected last message to be tool output from call_123, got role: %s, ID: %s", lastMsg.Role, lastMsg.ToolCallID)
 			}
 
-			resp.Choices = []struct {
-				Message Message `json:"message"`
-			}{
-				{
-					Message: Message{
-						Role:    "assistant",
-						Content: "The echo tool returned: " + lastMsg.Content,
-					},
-				},
-			}
+			writeChunk(ChatCompletionChunk{Choices: []struct {
+				Index        int        `json:"index"`
+				Delta        ChunkDelta `json:"delta"`
+				FinishReason *string    `json:"finish_reason"`
+			}{{Index: 0, Delta: ChunkDelta{Role: "assistant", Content: "The echo tool returned: " + lastMsg.Content}}}})
+
+			finish := "stop"
+			writeChunk(ChatCompletionChunk{Choices: []struct {
+				Index        int        `json:"index"`
+				Delta        ChunkDelta `json:"delta"`
+				FinishReason *string    `json:"finish_reason"`
+			}{{Index: 0, FinishReason: &finish}}})
 		}
 
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(resp)
+		fmt.Fprint(w, "data: [DONE]\n\n")
+		if flusher != nil {
+			flusher.Flush()
+		}
 	}))
 	defer server.Close()
 

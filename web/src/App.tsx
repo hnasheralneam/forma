@@ -262,7 +262,9 @@ export default function App() {
                 setHistory(prev => {
                   const copy = [...prev];
                   const last = copy[copy.length - 1];
-                  if (last && last.role === 'assistant') {
+                  if (!last || last.role !== 'assistant') {
+                    copy.push({ role: 'assistant', content: event.content || '' });
+                  } else {
                     last.content += event.content || '';
                   }
                   return copy;
@@ -419,25 +421,33 @@ export default function App() {
 
         {/* Scrollable Chat Area */}
         <div className="flex-1 overflow-y-auto p-6 space-y-6">
-          {history.map((msg, idx) => (
-            <div 
-              key={idx} 
-              className={`flex flex-col animate-slide-in ${msg.role === 'user' ? 'items-end' : 'items-start'}`}
-            >
-              <div className="text-[10px] text-blueprint/40 uppercase tracking-widest mb-1">
-                {msg.role === 'user' ? 'USER // COMM' : 'FORMA // DAEMON'}
+          {history.map((msg, idx) => {
+            if (msg.role === 'assistant' && !msg.content) {
+              const isLast = idx === history.length - 1;
+              if (!isLast || !loading || buildingToolName) {
+                return null;
+              }
+            }
+            return (
+              <div 
+                key={idx} 
+                className={`flex flex-col animate-slide-in ${msg.role === 'user' ? 'items-end' : 'items-start'}`}
+              >
+                <div className="text-[10px] text-blueprint/40 uppercase tracking-widest mb-1">
+                  {msg.role === 'user' ? 'USER // COMM' : 'FORMA // DAEMON'}
+                </div>
+                <div className={`p-4 max-w-[90%] whitespace-pre-wrap leading-relaxed ${
+                  msg.role === 'user' 
+                    ? 'bg-blueprint/5 border border-blueprint/20 text-blueprint' 
+                    : 'glass-panel glass-panel-accent text-ink'
+                } crosshairs relative`}>
+                  {msg.content || (loading && idx === history.length - 1 ? (
+                    <span className="inline-block w-2 h-4 bg-blueprint animate-pulse" />
+                  ) : null)}
+                </div>
               </div>
-              <div className={`p-4 max-w-[90%] whitespace-pre-wrap leading-relaxed ${
-                msg.role === 'user' 
-                  ? 'bg-blueprint/5 border border-blueprint/20 text-blueprint' 
-                  : 'glass-panel glass-panel-accent text-ink'
-              } crosshairs relative`}>
-                {msg.content || (loading && idx === history.length - 1 ? (
-                  <span className="inline-block w-2 h-4 bg-blueprint animate-pulse" />
-                ) : null)}
-              </div>
-            </div>
-          ))}
+            );
+          })}
 
           {buildingToolName && (
             <div className="border border-blueprint/50 bg-blueprint/10 p-6 relative crosshairs animate-pulse flex flex-col items-center justify-center space-y-4 my-4 shadow-[0_0_15px_rgba(96,165,250,0.2)]">
@@ -562,6 +572,7 @@ export default function App() {
                     <html class="h-full">
                       <head>
                         <meta charset="utf-8">
+                        <script>window.__REACT_DEVTOOLS_GLOBAL_HOOK__ = { isDisabled: true };</script>
                         <script src="https://cdn.tailwindcss.com"></script>
                         <script>
                           window.executeTool = function(toolName, inputs) {

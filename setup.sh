@@ -56,7 +56,7 @@ echo "  -> Directories verified at $HOME/.forma/"
 # 3. Compile Go Daemon
 echo -e "\033[1;33m[+] Compiling Go Daemon...\033[0m"
 mkdir -p dist
-go build -o dist/forma ./cmd/forma/main.go
+go build -o dist/forma ./cmd/forma
 echo -e "\033[1;32m  -> Go daemon compiled successfully at ./dist/forma\033[0m"
 
 # 4. Install & Build Web Frontend

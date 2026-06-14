@@ -322,7 +322,17 @@ func RunAgentLoop(ctx context.Context, history []Message, reg *registry.Registry
 		sanitizedHistory := SanitizeHistory(currentHistory)
 
 		// Call the LLM with sanitized conversation history and tools
-		msg, err := llm.GenerateChatCompletion(ctx, sanitizedHistory, chatTools)
+		msg, err := llm.GenerateChatCompletion(ctx, sanitizedHistory, chatTools, eventChan)
+
+		// Defense in depth: some providers (e.g. Gemini's OpenAI-compat endpoint)
+		// can return HTTP 200 with a stream that yields no content and no tool
+		// calls at all (e.g. an in-stream error we failed to detect). Treat that
+		// the same as a hard error so the user gets a visible response instead
+		// of silent "done" with an empty assistant message.
+		if err == nil && msg.Content == "" && len(msg.ToolCalls) == 0 {
+			err = fmt.Errorf("LLM returned an empty response")
+		}
+
 		if err != nil {
 			log.Printf("LLM Error: %v. Attempting friendly fallback...", err)
 
@@ -333,9 +343,8 @@ func RunAgentLoop(ctx context.Context, history []Message, reg *registry.Registry
 				Content: fmt.Sprintf("SYSTEM NOTICE: The system encountered an error while trying to process the user's request with tools. Please explain this error politely and helpfully to the user in natural language, and suggest clear actions they can take. Avoid technical system trace jargon where possible. Error details: %v", err),
 			})
 
-			fallbackMsg, fallbackErr := llm.GenerateChatCompletion(ctx, fallbackHistory, nil)
+			fallbackMsg, fallbackErr := llm.GenerateChatCompletion(ctx, fallbackHistory, nil, eventChan)
 			if fallbackErr == nil && fallbackMsg != nil && fallbackMsg.Content != "" {
-				eventChan <- Event{Type: "message", Content: fallbackMsg.Content}
 				eventChan <- Event{Type: "done", Content: "complete"}
 				// Append the friendly explanation to the history so it's preserved
 				currentHistory = append(currentHistory, *fallbackMsg)
@@ -355,41 +364,11 @@ func RunAgentLoop(ctx context.Context, history []Message, reg *registry.Registry
 
 		// If no tool calls were requested, stream the response text and finish
 		if len(msg.ToolCalls) == 0 {
-			if msg.Content != "" {
-				isDuplicate := false
-				for i := len(currentHistory) - 2; i >= 0; i-- {
-					if currentHistory[i].Role == "assistant" {
-						if currentHistory[i].Content == msg.Content {
-							isDuplicate = true
-						}
-						break
-					}
-				}
-				if !isDuplicate {
-					eventChan <- Event{Type: "message", Content: msg.Content}
-				}
-			}
 			eventChan <- Event{Type: "done", Content: "complete"}
 			return currentHistory, nil
 		}
 
 		// Otherwise, we have tool calls to execute
-		// First stream the assistant's message container with tool calls if not duplicate
-		if msg.Content != "" {
-			isDuplicate := false
-			for i := len(currentHistory) - 2; i >= 0; i-- {
-				if currentHistory[i].Role == "assistant" {
-					if currentHistory[i].Content == msg.Content {
-						isDuplicate = true
-					}
-					break
-				}
-			}
-			if !isDuplicate {
-				eventChan <- Event{Type: "message", Content: msg.Content}
-			}
-		}
-
 		for _, tc := range msg.ToolCalls {
 			var output string
 			var err error

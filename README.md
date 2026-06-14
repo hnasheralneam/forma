@@ -6,7 +6,32 @@ Forma is a pro-tier, highly capable Just-In-Time (JIT) software synthesis framew
 
 ---
 
-## Technical Architecture
+## 🌟 Overview (Non-Technical)
+
+Forma is an AI-powered assistant that creates and runs custom software tools specifically for you, directly on your computer. Think of it as having a personal software engineer ready to build exactly what you need, when you need it—no coding or technical expertise required.
+
+* **Tailored for You:** Simply describe what you want to achieve, and Forma generates the exact custom tool on-the-fly.
+* **Privacy-First:** Your tools and data run entirely locally on your machine, giving you complete ownership and security.
+* **Sleek & Visual:** Combines a powerful, secure background engine with a gorgeous "Glass Schematic" dashboard to interact with your tools.
+
+---
+
+## 📥 Downloads & Installation
+
+### Direct Downloads
+* [**Download Latest Release**](https://github.com/hnasheralneam/forma/releases/latest)
+* [**Download Source Code (ZIP)**](https://github.com/hnasheralneam/forma/archive/refs/heads/main.zip)
+
+### One-Line Setup (macOS/Linux)
+You can install, build, and initialize Forma automatically using our unified setup script:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/hnasheralneam/forma/main/setup.sh | bash
+```
+
+*(Alternatively, run `./setup.sh` directly if cloned locally).*
+
+---
 
 ```text
                +----------------------------------------+
@@ -41,26 +66,12 @@ Forma is a pro-tier, highly capable Just-In-Time (JIT) software synthesis framew
 
 ---
 
-## Installation & Setup
-
-### 1. Simple Curl Installer
-
-You can install, build, and initialize Forma using our unified setup script:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/username/forma/main/setup.sh | bash
-```
-
-*(Alternatively, run `./setup.sh` directly if cloned locally).*
-
----
-
-## Manual Quickstart
+## 🛠️ Manual Quickstart
 
 ### 1. Compile the Go Daemon
 ```bash
 # Build the binary
-go build -o dist/forma ./cmd/forma/main.go
+go build -o dist/forma ./cmd/forma/
 
 # Export your LLM details
 export OPENAI_API_KEY="your-api-key"
@@ -126,3 +137,12 @@ All Forma directories adhere to human-readable paths under `~/.forma/`:
 *   `~/.forma/sessions/` — Append-only JSONL files of full conversational turns, easily searchable with standard tools like `grep`.
 *   `~/.forma/docs/` — Human-readable documentation, logs, and technical references.
 *   `~/.forma/tools/` — Atomic subfolders containing YAML definitions, execution scripts, and JIT visual mockup assets.
+
+---
+
+## 💬 Feedback & Contributions
+
+We would love to hear from you! Whether you have suggestions, found a bug, or want to share how you are using Forma, your feedback is incredibly valuable.
+
+* **Give Feedback:** Feel free to open an [Issue](https://github.com/hnasheralneam/forma/issues) or start a discussion on our repository.
+* **Invite Contributions:** Forma is an open ecosystem. We warmly invite developers and builders to contribute—whether by submitting Pull Requests, building new JIT tools, or improving our core daemon. Check out the repository to get started!

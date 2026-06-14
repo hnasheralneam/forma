@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -171,10 +172,17 @@ func (r *RAGStore) Search(ctx context.Context, query string, topK int) ([]Search
 
 // getEmbedding calls the OpenAI-compatible embeddings API
 func (r *RAGStore) getEmbedding(ctx context.Context, text string) ([]float32, error) {
+	modelName := "text-embedding-3-small"
+	if strings.Contains(r.apiBase, "generativelanguage") {
+		modelName = "text-embedding-004"
+	} else if strings.Contains(r.apiBase, "localhost:11434") {
+		modelName = "nomic-embed-text"
+	}
+
 	url := r.apiBase + "/embeddings"
 	reqBody := map[string]any{
 		"input": text,
-		"model": "text-embedding-3-small",
+		"model": modelName,
 	}
 
 	jsonBytes, err := json.Marshal(reqBody)

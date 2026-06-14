@@ -1,12 +1,14 @@
 package agent
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
-	"time"
+	"strings"
 )
 
 // Message represents a chat message in the OpenAI compatible format
@@ -168,6 +170,7 @@ type ChatRequest struct {
 	Model    string     `json:"model"`
 	Messages []Message  `json:"messages"`
 	Tools    []ChatTool `json:"tools,omitempty"`
+	Stream   bool       `json:"stream,omitempty"`
 }
 
 // ChatResponse is the response body from /chat/completions
@@ -177,14 +180,39 @@ type ChatResponse struct {
 	} `json:"choices"`
 }
 
+type ChatCompletionChunk struct {
+	Choices []struct {
+		Index        int        `json:"index"`
+		Delta        ChunkDelta `json:"delta"`
+		FinishReason *string    `json:"finish_reason"`
+	} `json:"choices"`
+	Error *ChatCompletionError `json:"error,omitempty"`
+}
+
+// ChatCompletionError represents an in-stream error payload, e.g. Gemini's
+// OpenAI-compatible endpoint may return HTTP 200 then stream an error object
+// mid-body once the request body has been fully validated.
+type ChatCompletionError struct {
+	Message string `json:"message"`
+	Code    int    `json:"code"`
+	Status  string `json:"status"`
+}
+
+type ChunkDelta struct {
+	Role      string           `json:"role,omitempty"`
+	Content   string           `json:"content,omitempty"`
+	ToolCalls []map[string]any `json:"tool_calls,omitempty"`
+}
+
 // GenerateChatCompletion calls the LLM with the history and available tool descriptions
-func (c *LLMClient) GenerateChatCompletion(ctx context.Context, history []Message, tools []ChatTool) (*Message, error) {
+func (c *LLMClient) GenerateChatCompletion(ctx context.Context, history []Message, tools []ChatTool, eventChan chan<- Event) (*Message, error) {
 	url := c.APIBase + "/chat/completions"
 
 	reqBody := ChatRequest{
 		Model:    c.Model,
 		Messages: history,
 		Tools:    tools,
+		Stream:   true,
 	}
 
 	jsonBytes, err := json.Marshal(reqBody)
@@ -202,7 +230,8 @@ func (c *LLMClient) GenerateChatCompletion(ctx context.Context, history []Messag
 		req.Header.Set("Authorization", "Bearer "+c.APIKey)
 	}
 
-	client := &http.Client{Timeout: 60 * time.Second}
+	// We don't set a short timeout on the client because streaming can take longer.
+	client := &http.Client{}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -216,14 +245,151 @@ func (c *LLMClient) GenerateChatCompletion(ctx context.Context, history []Messag
 		return nil, fmt.Errorf("LLM API returned status %s: %s", resp.Status, bodyStr)
 	}
 
-	var chatResp ChatResponse
-	if err := json.NewDecoder(resp.Body).Decode(&chatResp); err != nil {
-		return nil, err
+	reader := bufio.NewReader(resp.Body)
+	accumulated := Message{
+		Role: "assistant",
 	}
 
-	if len(chatResp.Choices) == 0 {
-		return nil, fmt.Errorf("no response choices returned by LLM")
+	for {
+		lineBytes, isPrefix, err := reader.ReadLine()
+		if err != nil {
+			if err == io.EOF {
+				break
+			}
+			return nil, err
+		}
+
+		// Handle arbitrary length lines
+		fullLine := append([]byte{}, lineBytes...)
+		for isPrefix {
+			var chunk []byte
+			chunk, isPrefix, err = reader.ReadLine()
+			if err != nil {
+				if err == io.EOF {
+					break
+				}
+				return nil, err
+			}
+			fullLine = append(fullLine, chunk...)
+		}
+
+		line := strings.TrimSpace(string(fullLine))
+		if line == "" {
+			continue
+		}
+
+		if !strings.HasPrefix(line, "data: ") {
+			continue
+		}
+
+		dataStr := strings.TrimPrefix(line, "data: ")
+		if dataStr == "[DONE]" {
+			break
+		}
+
+		var chunk ChatCompletionChunk
+		if err := json.Unmarshal([]byte(dataStr), &chunk); err != nil {
+			continue
+		}
+
+		if chunk.Error != nil {
+			return nil, fmt.Errorf("LLM stream error: %s (status %s)", chunk.Error.Message, chunk.Error.Status)
+		}
+
+		if len(chunk.Choices) == 0 {
+			continue
+		}
+
+		delta := chunk.Choices[0].Delta
+
+		if delta.Content != "" {
+			accumulated.Content += delta.Content
+			if eventChan != nil {
+				eventChan <- Event{Type: "message", Content: delta.Content}
+			}
+		}
+
+		if len(delta.ToolCalls) > 0 {
+			for tcPos, tcMap := range delta.ToolCalls {
+				// Some providers (e.g. Gemini's OpenAI-compat layer) omit the
+				// "index" field on tool_call deltas entirely. Fall back to the
+				// position within this delta's tool_calls slice in that case.
+				idxVal, exists := tcMap["index"]
+				if !exists {
+					idxVal = float64(tcPos)
+				}
+				var idx int
+				switch v := idxVal.(type) {
+				case float64:
+					idx = int(v)
+				case int:
+					idx = v
+				default:
+					continue
+				}
+
+				for len(accumulated.ToolCalls) <= idx {
+					accumulated.ToolCalls = append(accumulated.ToolCalls, ToolCall{
+						ExtraFields: make(map[string]any),
+					})
+				}
+				tc := &accumulated.ToolCalls[idx]
+				if tc.ExtraFields == nil {
+					tc.ExtraFields = make(map[string]any)
+				}
+
+				if id, ok := tcMap["id"].(string); ok && id != "" {
+					tc.ID = id
+				}
+				if typ, ok := tcMap["type"].(string); ok && typ != "" {
+					tc.Type = typ
+				}
+
+				for k, v := range tcMap {
+					if k == "index" || k == "id" || k == "type" || k == "function" {
+						continue
+					}
+					tc.ExtraFields[k] = v
+				}
+
+				if fnVal, ok := tcMap["function"]; ok {
+					if fnMap, ok := fnVal.(map[string]any); ok {
+						if name, ok := fnMap["name"].(string); ok && name != "" {
+							tc.Function.Name += name
+						}
+						if args, ok := fnMap["arguments"].(string); ok && args != "" {
+							tc.Function.Arguments += args
+						}
+
+						var fnExtra map[string]any
+						if existingFn, ok := tc.ExtraFields["function"].(map[string]any); ok {
+							fnExtra = existingFn
+						} else {
+							fnExtra = make(map[string]any)
+							tc.ExtraFields["function"] = fnExtra
+						}
+
+						for fk, fv := range fnMap {
+							if fk == "name" || fk == "arguments" {
+								continue
+							}
+							fnExtra[fk] = fv
+						}
+					}
+				}
+			}
+		}
 	}
 
-	return &chatResp.Choices[0].Message, nil
+	for i := range accumulated.ToolCalls {
+		tc := &accumulated.ToolCalls[i]
+		if tc.ExtraFields != nil {
+			if fnExtra, ok := tc.ExtraFields["function"].(map[string]any); ok {
+				fnExtra["name"] = tc.Function.Name
+				fnExtra["arguments"] = tc.Function.Arguments
+			}
+		}
+	}
+
+	return &accumulated, nil
 }
