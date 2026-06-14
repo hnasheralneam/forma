@@ -1,0 +1,1 @@
+sed -i "s/const \[loading, setLoading\] = useState<boolean>(false);/const [loading, setLoading] = useState<boolean>(false);\n  const [buildingToolName, setBuildingToolName] = useState<string | null>(null);/g" ~/dev/forma/web/src/App.tsx

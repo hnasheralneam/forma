@@ -1,0 +1,212 @@
+@import "tailwindcss";
+
+@layer base {
+  body {
+    background-color: #080D19;
+    color: #F8FAFC;
+    font-family: 'JetBrains Mono', 'Space Grotesk', monospace;
+    overflow-x: hidden;
+  }
+}
+
+/* Glass Schematic Blueprint Grid Background */
+.drafting-grid {
+  background-image: 
+    linear-gradient(rgba(96, 165, 250, 0.15) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(96, 165, 250, 0.15) 1px, transparent 1px),
+    linear-gradient(rgba(96, 165, 250, 0.05) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(96, 165, 250, 0.05) 1px, transparent 1px);
+  background-size: 100px 100px, 100px 100px, 20px 20px, 20px 20px;
+  background-color: #080D19;
+  background-position: -1px -1px, -1px -1px, -1px -1px, -1px -1px;
+}
+
+/* Glass Panels with absolutely 0px border-radius and light blue outline */
+.glass-panel {
+  background: rgba(11, 20, 38, 0.6);
+  backdrop-filter: blur(16px);
+  border: 1px solid rgba(96, 165, 250, 0.15);
+  border-radius: 0px;
+}
+
+.glass-panel-accent {
+  border-left: 2px solid #60A5FA;
+}
+
+/* Sharp buttons that light up with a light blue outline and corner crosshairs */
+.btn-sharp {
+  position: relative;
+  border: 1px solid rgba(96, 165, 250, 0.3);
+  background: rgba(96, 165, 250, 0.02);
+  color: #60A5FA;
+  font-family: 'Space Grotesk', sans-serif;
+  font-weight: bold;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  border-radius: 0px;
+  transition: all 0.2s ease-in-out;
+}
+
+.btn-sharp:hover {
+  background: rgba(96, 165, 250, 0.1);
+  border-color: #60A5FA;
+  box-shadow: 0 0 10px rgba(96, 165, 250, 0.4);
+}
+
+.btn-cobalt {
+  background-color: #1E5AFF;
+  color: #F8FAFC;
+  transition: all 0.2s ease-in-out;
+  box-shadow: 0 0 15px rgba(30, 90, 255, 0.3);
+}
+
+.btn-cobalt:hover {
+  background-color: #0A3BCC;
+  box-shadow: 0 0 25px rgba(30, 90, 255, 0.6);
+}
+
+.text-glow {
+  text-shadow: 0 0 8px rgba(96, 165, 250, 0.6);
+}
+
+.text-glow-cobalt {
+  text-shadow: 0 0 8px rgba(30, 90, 255, 0.8);
+}
+
+/* Crosshair corner decoration to simulate CAD drawing elements */
+.crosshairs {
+  transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.25s ease, border-color 0.25s ease;
+}
+
+.crosshairs::before,
+.crosshairs::after {
+  content: "";
+  position: absolute;
+  width: 4px;
+  height: 4px;
+  border-color: rgba(96, 165, 250, 0.3);
+  border-style: solid;
+  pointer-events: none;
+  transition: border-color 0.25s ease, width 0.25s ease, height 0.25s ease;
+}
+
+.crosshairs::before {
+  top: -1px;
+  left: -1px;
+  border-width: 1px 0 0 1px;
+}
+
+.crosshairs::after {
+  bottom: -1px;
+  right: -1px;
+  border-width: 0 1px 1px 0;
+}
+
+/* Hover effects for crosshairs */
+.crosshairs:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 4px 20px rgba(96, 165, 250, 0.08);
+  border-color: rgba(96, 165, 250, 0.4);
+}
+
+.crosshairs:hover::before {
+  width: 8px;
+  height: 8px;
+  border-color: #60A5FA;
+}
+
+.crosshairs:hover::after {
+  width: 8px;
+  height: 8px;
+  border-color: #60A5FA;
+}
+
+/* Keyframe Animations */
+@keyframes slide-in-fade {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-slide-in {
+  animation: slide-in-fade 0.35s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.animate-fade-in {
+  animation: fade-in 0.2s ease-out forwards;
+}
+
+@keyframes scale-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96) translateY(-8px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.animate-scale-in {
+  animation: scale-in 0.35s cubic-bezier(0.34, 1.56, 0.64, 1) forwards;
+}
+
+@keyframes scanline {
+  0% { transform: translateY(-100%); }
+  100% { transform: translateY(100vh); }
+}
+
+.scan-line {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: linear-gradient(to right, transparent, rgba(30, 90, 255, 0.4), transparent);
+  animation: scanline 8s linear infinite;
+  pointer-events: none;
+  z-index: 50;
+  opacity: 0.5;
+}
+
+@keyframes pulse-glow {
+  0%, 100% { opacity: 1; box-shadow: 0 0 8px currentColor; }
+  50% { opacity: 0.5; box-shadow: 0 0 2px currentColor; }
+}
+
+.led-indicator {
+  border-radius: 50%;
+  animation: pulse-glow 2s infinite ease-in-out;
+}
+
+/* Scrollbar styling */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #080D19;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(96, 165, 250, 0.2);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #60A5FA;
+}
