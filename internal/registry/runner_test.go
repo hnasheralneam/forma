@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestDiscoverAndRun(t *testing.T) {
@@ -64,5 +65,63 @@ input_schema:
 
 	if outMap["msg"] != "hello world" {
 		t.Errorf("expected msg to be 'hello world', got '%v'", outMap["msg"])
+	}
+}
+
+func TestRunToolWithResultTimeout(t *testing.T) {
+	tmpDir, err := os.MkdirTemp("", "forma-tools-test")
+	if err != nil {
+		t.Fatalf("failed to create temp dir: %v", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	tool := Tool{
+		Dir: tmpDir,
+		Manifest: ToolManifest{
+			Name:             "slow_tool",
+			ExecutionCommand: "sleep 5",
+		},
+	}
+
+	ctx := context.Background()
+	result, err := RunToolWithResult(ctx, tool, map[string]any{}, 100*time.Millisecond)
+	if err != nil {
+		t.Fatalf("RunToolWithResult returned unexpected error: %v", err)
+	}
+	if !result.TimedOut {
+		t.Errorf("expected TimedOut to be true")
+	}
+}
+
+func TestRunToolWithResultExitCode(t *testing.T) {
+	tmpDir, err := os.MkdirTemp("", "forma-tools-test")
+	if err != nil {
+		t.Fatalf("failed to create temp dir: %v", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	scriptContent := "#!/bin/sh\necho boom 1>&2\nexit 3\n"
+	if err := os.WriteFile(filepath.Join(tmpDir, "backend.sh"), []byte(scriptContent), 0755); err != nil {
+		t.Fatalf("failed to write backend script: %v", err)
+	}
+
+	tool := Tool{
+		Dir: tmpDir,
+		Manifest: ToolManifest{
+			Name:             "failing_tool",
+			ExecutionCommand: "sh backend.sh",
+		},
+	}
+
+	ctx := context.Background()
+	result, err := RunToolWithResult(ctx, tool, map[string]any{}, DefaultExecutionTimeout)
+	if err != nil {
+		t.Fatalf("RunToolWithResult returned unexpected error: %v", err)
+	}
+	if result.ExitCode != 3 {
+		t.Errorf("expected exit code 3, got %d", result.ExitCode)
+	}
+	if result.TimedOut {
+		t.Errorf("expected TimedOut to be false")
 	}
 }

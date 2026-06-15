@@ -15,6 +15,7 @@ type FSManager struct {
 	DocsDir   string
 	ToolsDir  string
 	CacheDir  string
+	LogsDir   string
 }
 
 // NewFSManager initializes and returns an FSManager, creating required directories.
@@ -32,10 +33,11 @@ func NewFSManager() (*FSManager, error) {
 		DocsDir:     filepath.Join(root, "docs"),
 		ToolsDir:    filepath.Join(root, "tools"),
 		CacheDir:    filepath.Join(root, "cache"),
+		LogsDir:     filepath.Join(root, "logs"),
 	}
 
 	// Create directories if they do not exist
-	dirs := []string{mgr.RootDir, mgr.ConfigDir, mgr.SessionsDir, mgr.DocsDir, mgr.ToolsDir, mgr.CacheDir}
+	dirs := []string{mgr.RootDir, mgr.ConfigDir, mgr.SessionsDir, mgr.DocsDir, mgr.ToolsDir, mgr.CacheDir, mgr.LogsDir}
 	for _, dir := range dirs {
 		if err := os.MkdirAll(dir, 0755); err != nil {
 			return nil, fmt.Errorf("failed to create directory %s: %w", dir, err)

@@ -261,6 +261,55 @@ func MapTools(reg *registry.Registry) []ChatTool {
 	chatTools = append(chatTools, ChatTool{
 		Type: "function",
 		Function: ChatToolFunction{
+			Name:        "forma_test_tool",
+			Description: "Executes a registered just-in-time tool with sample input to verify it works end-to-end. Captures stdout, stderr, exit code, and duration, and persists the result to the tool's execution log so failures can be diagnosed later. Use this immediately after registering or modifying a tool, before telling the user it is ready.",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"tool_name": map[string]any{
+						"type":        "string",
+						"description": "Name of the registered tool to test.",
+					},
+					"test_input": map[string]any{
+						"type":        "object",
+						"description": "Optional representative input matching the tool's input_schema. If omitted, Forma will auto-generate plausible sample values from the schema.",
+					},
+					"test_steps": map[string]any{
+						"type":        "array",
+						"items":       map[string]any{"type": "object"},
+						"description": "Optional sequence of inputs to run against the tool one after another, in order, against the same persisted state. Use this for stateful/CRUD tools to verify that a write (e.g. 'save') is actually reflected by a later read (e.g. 'list') - a single test_input call cannot prove persistence. If provided, test_input is ignored.",
+					},
+				},
+				"required": []any{"tool_name"},
+			},
+		},
+	})
+
+	chatTools = append(chatTools, ChatTool{
+		Type: "function",
+		Function: ChatToolFunction{
+			Name:        "forma_read_tool_logs",
+			Description: "Reads recent execution logs (test runs and real invocations) for a custom tool, including stdout, stderr, exit codes, and errors. Use this to diagnose why a tool test or execution failed.",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"tool_name": map[string]any{
+						"type":        "string",
+						"description": "Name of the tool whose logs to read.",
+					},
+					"limit": map[string]any{
+						"type":        "integer",
+						"description": "Maximum number of most-recent log entries to return (default 5).",
+					},
+				},
+				"required": []any{"tool_name"},
+			},
+		},
+	})
+
+	chatTools = append(chatTools, ChatTool{
+		Type: "function",
+		Function: ChatToolFunction{
 			Name:        "forma_delete_tool",
 			Description: "Deletes a custom just-in-time tool from the local system by name.",
 			Parameters: map[string]any{
@@ -301,7 +350,13 @@ func MapTools(reg *registry.Registry) []ChatTool {
 func RunAgentLoop(ctx context.Context, history []Message, reg *registry.Registry, llm *LLMClient, ragStore *memory.RAGStore, fsMgr *memory.FSManager, eventChan chan<- Event) ([]Message, error) {
 	defer close(eventChan)
 
-	const maxIterations = 8
+	// maxIterations is generous enough to allow several register -> test -> fix cycles
+	// (each cycle is roughly 2 LLM round-trips: forma_register_tool, then forma_test_tool).
+	const maxIterations = 20
+	// maxFixAttemptsPerTool caps how many times a single tool may be re-registered in one
+	// loop before we nudge the LLM to stop iterating and report the blocker to the user.
+	const maxFixAttemptsPerTool = 4
+	registerAttempts := make(map[string]int)
 	currentHistory := append([]Message{}, history...)
 
 	// Prepend soul.md if it exists as system message
@@ -390,12 +445,49 @@ func RunAgentLoop(ctx context.Context, history []Message, reg *registry.Registry
 
 			if isNative {
 				output, err = handleNativeTool(ctx, tc.Function.Name, inputs, reg, ragStore, fsMgr)
+
+				if tc.Function.Name == "forma_register_tool" {
+					if tn, _ := inputs["tool_name"].(string); tn != "" {
+						registerAttempts[tn]++
+						if registerAttempts[tn] > maxFixAttemptsPerTool {
+							output += fmt.Sprintf("\n\nSYSTEM NOTICE: '%s' has been registered %d times in this session. Stop iterating on this tool now and explain the remaining blocker to the user instead of re-registering again.", tn, registerAttempts[tn])
+						}
+					}
+				}
 			} else {
 				tool, exists := reg.GetTool(tc.Function.Name)
 				if !exists {
 					output = fmt.Sprintf("Error: tool %s does not exist", tc.Function.Name)
 				} else {
-					output, err = registry.RunTool(ctx, tool, inputs)
+					var res registry.RunResult
+					res, err = registry.RunToolWithResult(ctx, tool, inputs, registry.DefaultExecutionTimeout)
+
+					entry := registry.ExecutionLogEntry{
+						Timestamp:  time.Now(),
+						ToolName:   tc.Function.Name,
+						Mode:       "invocation",
+						Input:      inputs,
+						Stdout:     res.Stdout,
+						Stderr:     res.Stderr,
+						ExitCode:   res.ExitCode,
+						DurationMs: res.DurationMs,
+						TimedOut:   res.TimedOut,
+						Success:    err == nil && res.ExitCode == 0 && !res.TimedOut,
+					}
+					if err == nil && res.TimedOut {
+						entry.Error = fmt.Sprintf("execution timed out after %s", registry.DefaultExecutionTimeout)
+					}
+					_ = registry.AppendExecutionLog(fsMgr.LogsDir, tc.Function.Name, entry)
+
+					if err == nil {
+						if res.TimedOut {
+							err = fmt.Errorf("tool execution timed out after %s (stderr: %s)", registry.DefaultExecutionTimeout, strings.TrimSpace(res.Stderr))
+						} else if res.ExitCode != 0 {
+							err = fmt.Errorf("tool execution failed: exit status %d (stderr: %s)", res.ExitCode, strings.TrimSpace(res.Stderr))
+						} else {
+							output = res.Stdout
+						}
+					}
 				}
 			}
 
@@ -528,7 +620,97 @@ func handleNativeTool(ctx context.Context, name string, inputs map[string]any, r
 			return "", err
 		}
 
-		return fmt.Sprintf(`{"status":"success","registered_tool":"%s"}`, toolName), nil
+		lintWarnings := registry.LintUIJS(toolName, uiJS)
+		response := map[string]any{
+			"status":          "success",
+			"registered_tool": toolName,
+		}
+		if len(lintWarnings) > 0 {
+			response["ui_lint_warnings"] = lintWarnings
+		}
+		responseBytes, err := json.Marshal(response)
+		return string(responseBytes), err
+
+	case "forma_test_tool":
+		toolName, _ := inputs["tool_name"].(string)
+		if toolName == "" {
+			return "", fmt.Errorf("tool_name is required")
+		}
+
+		_ = reg.Discover() // ensure freshly-registered tool is visible
+		tool, exists := reg.GetTool(toolName)
+		if !exists {
+			return "", fmt.Errorf("tool '%s' does not exist", toolName)
+		}
+
+		var testSteps []map[string]any
+		if rawSteps, ok := inputs["test_steps"].([]any); ok {
+			for _, raw := range rawSteps {
+				if step, ok := raw.(map[string]any); ok {
+					testSteps = append(testSteps, step)
+				}
+			}
+		}
+
+		if len(testSteps) == 0 {
+			testInput, _ := inputs["test_input"].(map[string]any)
+			if testInput == nil {
+				testInput = registry.SynthesizeTestInput(tool.Manifest)
+			}
+			testSteps = []map[string]any{testInput}
+		}
+
+		entries := make([]registry.ExecutionLogEntry, 0, len(testSteps))
+		for i, stepInput := range testSteps {
+			res, runErr := registry.RunToolWithResult(ctx, tool, stepInput, registry.DefaultExecutionTimeout)
+
+			entry := registry.ExecutionLogEntry{
+				Timestamp:  time.Now(),
+				ToolName:   toolName,
+				Mode:       "test",
+				Input:      stepInput,
+				Stdout:     res.Stdout,
+				Stderr:     res.Stderr,
+				ExitCode:   res.ExitCode,
+				DurationMs: res.DurationMs,
+				TimedOut:   res.TimedOut,
+				Success:    runErr == nil && res.ExitCode == 0 && !res.TimedOut,
+				Step:       i,
+			}
+			if runErr != nil {
+				entry.Error = runErr.Error()
+			} else if res.TimedOut {
+				entry.Error = fmt.Sprintf("execution timed out after %s", registry.DefaultExecutionTimeout)
+			}
+			_ = registry.AppendExecutionLog(fsMgr.LogsDir, toolName, entry)
+			entries = append(entries, entry)
+		}
+
+		if len(entries) == 1 {
+			resultBytes, err := json.Marshal(entries[0])
+			return string(resultBytes), err
+		}
+		resultBytes, err := json.Marshal(entries)
+		return string(resultBytes), err
+
+	case "forma_read_tool_logs":
+		toolName, _ := inputs["tool_name"].(string)
+		if toolName == "" {
+			return "", fmt.Errorf("tool_name is required")
+		}
+
+		limit := 5
+		if lf, ok := inputs["limit"].(float64); ok && lf > 0 {
+			limit = int(lf)
+		}
+
+		logs, err := registry.ReadExecutionLogs(fsMgr.LogsDir, toolName, limit)
+		if err != nil {
+			return "", err
+		}
+
+		resultBytes, err := json.Marshal(map[string]any{"tool_name": toolName, "logs": logs})
+		return string(resultBytes), err
 
 	case "forma_delete_tool":
 		toolName, _ := inputs["tool_name"].(string)

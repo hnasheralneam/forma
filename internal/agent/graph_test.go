@@ -133,10 +133,12 @@ input_schema:
 		DocsDir:     filepath.Join(tmpDir, "docs"),
 		ToolsDir:    filepath.Join(tmpDir, "tools"),
 		CacheDir:    filepath.Join(tmpDir, "cache"),
+		LogsDir:     filepath.Join(tmpDir, "logs"),
 	}
 	os.MkdirAll(fsMgr.SessionsDir, 0755)
 	os.MkdirAll(fsMgr.ToolsDir, 0755)
 	os.MkdirAll(fsMgr.CacheDir, 0755)
+	os.MkdirAll(fsMgr.LogsDir, 0755)
 
 	ragStore, err := memory.NewRAGStore(fsMgr.CacheDir, "mock-key", server.URL)
 	if err != nil {
@@ -199,6 +201,248 @@ input_schema:
 	// Verify history updated
 	if len(newHistory) != 4 { // User -> LLM(ToolCall) -> Tool(Result) -> LLM(Final)
 		t.Errorf("expected history length 4, got %d", len(newHistory))
+	}
+}
+
+func TestForma_TestToolAndReadLogs(t *testing.T) {
+	tmpDir, err := os.MkdirTemp("", "forma-test-tool")
+	if err != nil {
+		t.Fatalf("failed to create temp dir: %v", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	toolDir := filepath.Join(tmpDir, "tools", "echo_tool")
+	os.MkdirAll(toolDir, 0755)
+
+	manifestContent := `
+name: echo_tool
+description: "Echoes the 'msg' input back"
+execution_command: "cat"
+input_schema:
+  type: object
+  properties:
+    msg:
+      type: string
+      description: message to echo
+  required: [msg]
+`
+	os.WriteFile(filepath.Join(toolDir, "manifest.yaml"), []byte(manifestContent), 0644)
+
+	reg := registry.NewRegistry(filepath.Join(tmpDir, "tools"))
+	if err := reg.Discover(); err != nil {
+		t.Fatalf("failed to discover tools: %v", err)
+	}
+
+	fsMgr := &memory.FSManager{
+		RootDir:  tmpDir,
+		ToolsDir: filepath.Join(tmpDir, "tools"),
+		LogsDir:  filepath.Join(tmpDir, "logs"),
+	}
+	os.MkdirAll(fsMgr.LogsDir, 0755)
+
+	ctx := context.Background()
+
+	// forma_test_tool with no explicit test_input should synthesize one from the schema
+	output, err := handleNativeTool(ctx, "forma_test_tool", map[string]any{"tool_name": "echo_tool"}, reg, nil, fsMgr)
+	if err != nil {
+		t.Fatalf("forma_test_tool returned error: %v", err)
+	}
+
+	var entry registry.ExecutionLogEntry
+	if err := json.Unmarshal([]byte(output), &entry); err != nil {
+		t.Fatalf("failed to parse forma_test_tool output: %v", err)
+	}
+
+	if !entry.Success {
+		t.Errorf("expected test execution to succeed, got entry: %+v", entry)
+	}
+	if entry.Input["msg"] != "test" {
+		t.Errorf("expected synthesized msg input to be 'test', got %v", entry.Input)
+	}
+	if !strings.Contains(entry.Stdout, `"msg"`) {
+		t.Errorf("expected stdout to echo back the input JSON, got: %s", entry.Stdout)
+	}
+
+	// forma_read_tool_logs should now return the entry we just wrote
+	logsOutput, err := handleNativeTool(ctx, "forma_read_tool_logs", map[string]any{"tool_name": "echo_tool"}, reg, nil, fsMgr)
+	if err != nil {
+		t.Fatalf("forma_read_tool_logs returned error: %v", err)
+	}
+
+	var logsResp struct {
+		ToolName string                       `json:"tool_name"`
+		Logs     []registry.ExecutionLogEntry `json:"logs"`
+	}
+	if err := json.Unmarshal([]byte(logsOutput), &logsResp); err != nil {
+		t.Fatalf("failed to parse forma_read_tool_logs output: %v", err)
+	}
+
+	if len(logsResp.Logs) != 1 {
+		t.Fatalf("expected 1 log entry, got %d", len(logsResp.Logs))
+	}
+	if logsResp.Logs[0].Mode != "test" || !logsResp.Logs[0].Success {
+		t.Errorf("unexpected log entry: %+v", logsResp.Logs[0])
+	}
+}
+
+func TestForma_RegisterToolUILintWarnings(t *testing.T) {
+	tmpDir, err := os.MkdirTemp("", "forma-register-lint-test")
+	if err != nil {
+		t.Fatalf("failed to create temp dir: %v", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	fsMgr := &memory.FSManager{
+		RootDir:  tmpDir,
+		ToolsDir: filepath.Join(tmpDir, "tools"),
+		LogsDir:  filepath.Join(tmpDir, "logs"),
+	}
+	os.MkdirAll(fsMgr.ToolsDir, 0755)
+	os.MkdirAll(fsMgr.LogsDir, 0755)
+
+	reg := registry.NewRegistry(fsMgr.ToolsDir)
+	if err := reg.Discover(); err != nil {
+		t.Fatalf("failed to discover tools: %v", err)
+	}
+
+	manifestYAML := `
+name: quick_notes
+description: "A simple notes tool"
+execution_command: "cat"
+input_schema:
+  type: object
+`
+	uiJS := `async function loadNotes() {
+  const result = await window.quick_notes_tool.list();
+  localStorage.setItem('cache', JSON.stringify(result));
+}`
+
+	ctx := context.Background()
+	output, err := handleNativeTool(ctx, "forma_register_tool", map[string]any{
+		"tool_name":     "quick_notes",
+		"manifest_yaml": manifestYAML,
+		"ui_html":       "<div></div>",
+		"ui_js":         uiJS,
+	}, reg, nil, fsMgr)
+	if err != nil {
+		t.Fatalf("forma_register_tool returned error: %v", err)
+	}
+
+	var resp struct {
+		Status         string   `json:"status"`
+		RegisteredTool string   `json:"registered_tool"`
+		UILintWarnings []string `json:"ui_lint_warnings"`
+	}
+	if err := json.Unmarshal([]byte(output), &resp); err != nil {
+		t.Fatalf("failed to parse forma_register_tool output: %v", err)
+	}
+
+	if resp.Status != "success" || resp.RegisteredTool != "quick_notes" {
+		t.Errorf("unexpected response: %+v", resp)
+	}
+	if len(resp.UILintWarnings) != 2 {
+		t.Errorf("expected 2 ui_lint_warnings (hallucinated window API + localStorage), got %d: %v", len(resp.UILintWarnings), resp.UILintWarnings)
+	}
+}
+
+func TestForma_TestToolMultiStep(t *testing.T) {
+	tmpDir, err := os.MkdirTemp("", "forma-test-tool-multistep")
+	if err != nil {
+		t.Fatalf("failed to create temp dir: %v", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	toolDir := filepath.Join(tmpDir, "tools", "counter_tool")
+	os.MkdirAll(toolDir, 0755)
+
+	// A tiny stateful backend: "add" appends `value` to count.txt (default 1),
+	// "list" prints the current total. Both run with cwd = toolDir.
+	scriptContent := `#!/bin/sh
+input=$(cat)
+action=$(echo "$input" | grep -o '"action":"[^"]*"' | head -1 | cut -d'"' -f4)
+if [ "$action" = "add" ]; then
+  value=$(echo "$input" | grep -o '"value":[0-9]*' | head -1 | cut -d: -f2)
+  [ -z "$value" ] && value=1
+  current=0
+  [ -f count.txt ] && current=$(cat count.txt)
+  echo $((current + value)) > count.txt
+  echo "{\"status\":\"ok\",\"total\":$((current + value))}"
+else
+  total=0
+  [ -f count.txt ] && total=$(cat count.txt)
+  echo "{\"status\":\"ok\",\"total\":$total}"
+fi
+`
+	if err := os.WriteFile(filepath.Join(toolDir, "backend.sh"), []byte(scriptContent), 0755); err != nil {
+		t.Fatalf("failed to write backend script: %v", err)
+	}
+
+	manifestContent := `
+name: counter_tool
+description: "Tracks a running total"
+execution_command: "sh backend.sh"
+input_schema:
+  type: object
+`
+	os.WriteFile(filepath.Join(toolDir, "manifest.yaml"), []byte(manifestContent), 0644)
+
+	reg := registry.NewRegistry(filepath.Join(tmpDir, "tools"))
+	if err := reg.Discover(); err != nil {
+		t.Fatalf("failed to discover tools: %v", err)
+	}
+
+	fsMgr := &memory.FSManager{
+		RootDir:  tmpDir,
+		ToolsDir: filepath.Join(tmpDir, "tools"),
+		LogsDir:  filepath.Join(tmpDir, "logs"),
+	}
+	os.MkdirAll(fsMgr.LogsDir, 0755)
+
+	ctx := context.Background()
+
+	output, err := handleNativeTool(ctx, "forma_test_tool", map[string]any{
+		"tool_name": "counter_tool",
+		"test_steps": []any{
+			map[string]any{"action": "add", "value": float64(5)},
+			map[string]any{"action": "list"},
+		},
+	}, reg, nil, fsMgr)
+	if err != nil {
+		t.Fatalf("forma_test_tool returned error: %v", err)
+	}
+
+	var entries []registry.ExecutionLogEntry
+	if err := json.Unmarshal([]byte(output), &entries); err != nil {
+		t.Fatalf("failed to parse forma_test_tool output: %v", err)
+	}
+
+	if len(entries) != 2 {
+		t.Fatalf("expected 2 log entries, got %d", len(entries))
+	}
+	if entries[0].Step != 0 || entries[1].Step != 1 {
+		t.Errorf("expected steps 0 and 1, got %d and %d", entries[0].Step, entries[1].Step)
+	}
+	if !entries[0].Success || !entries[1].Success {
+		t.Errorf("expected both steps to succeed, got: %+v / %+v", entries[0], entries[1])
+	}
+	if !strings.Contains(entries[1].Stdout, `"total":5`) {
+		t.Errorf("expected second step to reflect the persisted write from the first step, got stdout: %s", entries[1].Stdout)
+	}
+
+	// forma_read_tool_logs should now contain both step entries
+	logsOutput, err := handleNativeTool(ctx, "forma_read_tool_logs", map[string]any{"tool_name": "counter_tool"}, reg, nil, fsMgr)
+	if err != nil {
+		t.Fatalf("forma_read_tool_logs returned error: %v", err)
+	}
+
+	var logsResp struct {
+		Logs []registry.ExecutionLogEntry `json:"logs"`
+	}
+	if err := json.Unmarshal([]byte(logsOutput), &logsResp); err != nil {
+		t.Fatalf("failed to parse forma_read_tool_logs output: %v", err)
+	}
+	if len(logsResp.Logs) != 2 {
+		t.Fatalf("expected 2 persisted log entries, got %d", len(logsResp.Logs))
 	}
 }
 

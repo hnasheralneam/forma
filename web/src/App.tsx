@@ -25,6 +25,19 @@ interface Message {
   content: string;
 }
 
+interface ExecutionLogEntry {
+  timestamp: string;
+  tool_name: string;
+  mode: string;
+  stdout: string;
+  stderr: string;
+  exit_code: number;
+  duration_ms: number;
+  timed_out: boolean;
+  success: boolean;
+  error?: string;
+}
+
 interface ActiveToolExecution {
   callId: string;
   name: string;
@@ -40,6 +53,7 @@ export default function App() {
   const [tools, setTools] = useState<Tool[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
   const [buildingToolName, setBuildingToolName] = useState<string | null>(null);
+  const [buildingPhase, setBuildingPhase] = useState<'building' | 'testing'>('building');
   
   // Streaming tool executions
   const [executions, setExecutions] = useState<Record<string, ActiveToolExecution>>({});
@@ -48,6 +62,11 @@ export default function App() {
   const [activeHtml, setActiveHtml] = useState<string>('');
   const [activeJs, setActiveJs] = useState<string>('');
   const [activeToolName, setActiveToolName] = useState<string>('');
+
+  // Execution log viewer state
+  const [toolLogs, setToolLogs] = useState<ExecutionLogEntry[]>([]);
+  const [showLogs, setShowLogs] = useState<boolean>(false);
+  const [logsLoading, setLogsLoading] = useState<boolean>(false);
 
   // Tool search query
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -272,7 +291,11 @@ export default function App() {
               } else if (event.type === 'tool_start') {
                 const payload = JSON.parse(event.content);
                 if (payload.tool_name === 'forma_register_tool') {
+                  setBuildingPhase('building');
                   setBuildingToolName(payload.inputs?.tool_name || 'app');
+                } else if (payload.tool_name === 'forma_test_tool') {
+                  setBuildingPhase('testing');
+                  setBuildingToolName(prev => prev || payload.inputs?.tool_name || 'app');
                 } else if (!payload.tool_name.startsWith('forma_')) {
                   setExecutions(prev => ({
                     ...prev,
@@ -286,6 +309,10 @@ export default function App() {
                 }
               } else if (event.type === 'tool_end') {
                 const payload = JSON.parse(event.content);
+                if (payload.tool_name === 'forma_test_tool') {
+                  setBuildingToolName(null);
+                  setBuildingPhase('building');
+                }
                 if (payload.tool_name === 'forma_register_tool') {
                   setBuildingToolName(null);
                   if (payload.output) {
@@ -358,8 +385,26 @@ export default function App() {
     }
   };
 
+  // Fetch recent execution logs for the active tool (test runs + real invocations)
+  const fetchToolLogs = async (toolName: string) => {
+    setLogsLoading(true);
+    try {
+      const res = await fetch(`http://localhost:4141/api/tools/logs/${encodeURIComponent(toolName)}?limit=10`);
+      if (res.ok) {
+        const data = await res.json();
+        setToolLogs(data.logs || []);
+      }
+    } catch (err) {
+      console.error("Failed to load tool logs", err);
+    } finally {
+      setLogsLoading(false);
+    }
+  };
+
   // Safe manual loader for clicking tool to view/test its JIT visualizer
   const loadToolCanvas = async (toolName: string) => {
+    setShowLogs(false);
+    setToolLogs([]);
     try {
       const res = await fetch(`http://localhost:4141/api/tools/ui/${encodeURIComponent(toolName)}`);
       if (res.ok) {
@@ -456,8 +501,10 @@ export default function App() {
                 <div className="absolute inset-0 border-2 border-dashed border-blueprint/40 rounded-full animate-[spin_3s_linear_reverse_infinite]" />
               </div>
               <div className="text-blueprint text-xs font-bold uppercase tracking-widest text-center">
-                <span className="block text-[10px] text-blueprint/60 mb-1">JIT COMPILER ACTIVE</span>
-                ASSEMBLING CAPABILITY: {buildingToolName}
+                <span className="block text-[10px] text-blueprint/60 mb-1">
+                  {buildingPhase === 'testing' ? 'RUNTIME VALIDATION' : 'JIT COMPILER ACTIVE'}
+                </span>
+                {buildingPhase === 'testing' ? 'RUNNING DIAGNOSTICS' : 'ASSEMBLING CAPABILITY'}: {buildingToolName}
               </div>
               <div className="w-48 bg-void-deep/80 h-1 mt-2 overflow-hidden border border-blueprint/20">
                 <div className="bg-blueprint h-full w-1/3 shadow-[0_0_8px_rgba(96,165,250,0.8)]" style={{animation: "translateX 1.5s ease-in-out infinite alternate"}} />
@@ -534,12 +581,62 @@ export default function App() {
             <span className="font-sans text-xs font-bold uppercase tracking-widest text-blueprint text-glow">DRAFTING CANVAS // VISUALS</span>
           </div>
           {activeToolName && (
-            <div className="flex items-center gap-2 text-[11px] text-blueprint/50 uppercase border border-blueprint/15 px-2.5 py-1 bg-blueprint/5 animate-fade-in">
-              <Cpu size={10} />
-              ACTIVE TOOL: <span className="text-blueprint font-bold">{activeToolName}</span>
+            <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 text-[11px] text-blueprint/50 uppercase border border-blueprint/15 px-2.5 py-1 bg-blueprint/5 animate-fade-in">
+                <Cpu size={10} />
+                ACTIVE TOOL: <span className="text-blueprint font-bold">{activeToolName}</span>
+              </div>
+              <button
+                onClick={() => {
+                  const next = !showLogs;
+                  setShowLogs(next);
+                  if (next) fetchToolLogs(activeToolName);
+                }}
+                className={`flex items-center gap-1.5 text-[11px] uppercase border px-2.5 py-1 transition-all ${
+                  showLogs
+                    ? 'border-blueprint/50 bg-blueprint/10 text-blueprint'
+                    : 'border-blueprint/15 bg-blueprint/5 text-blueprint/50 hover:text-blueprint hover:border-blueprint/40'
+                }`}
+              >
+                <Terminal size={10} />
+                LOGS
+              </button>
             </div>
           )}
         </div>
+
+        {/* Execution Log Panel */}
+        {activeToolName && showLogs && (
+          <div className="border-b border-blueprint/15 bg-void-deep/80 max-h-56 overflow-y-auto px-6 py-3 font-mono text-[11px] space-y-2">
+            {logsLoading ? (
+              <div className="text-blueprint/50 uppercase tracking-widest">Loading execution logs...</div>
+            ) : toolLogs.length === 0 ? (
+              <div className="text-blueprint/30 uppercase tracking-widest">No execution logs recorded yet.</div>
+            ) : (
+              [...toolLogs].reverse().map((entry, idx) => (
+                <div key={idx} className="border border-blueprint/10 bg-blueprint/5 p-2">
+                  <div className="flex items-center justify-between text-[10px] uppercase tracking-widest mb-1">
+                    <span className="text-blueprint/60">
+                      {entry.mode} &middot; {new Date(entry.timestamp).toLocaleString()} &middot; {entry.duration_ms}ms
+                    </span>
+                    <span className={entry.success ? 'text-green-400' : 'text-red-400'}>
+                      {entry.success ? 'SUCCESS' : entry.timed_out ? 'TIMEOUT' : `EXIT ${entry.exit_code}`}
+                    </span>
+                  </div>
+                  {entry.stdout && (
+                    <div className="text-blueprint/70 truncate" title={entry.stdout}>stdout: {entry.stdout}</div>
+                  )}
+                  {entry.stderr && (
+                    <div className="text-red-400/80 truncate" title={entry.stderr}>stderr: {entry.stderr}</div>
+                  )}
+                  {entry.error && (
+                    <div className="text-red-400/80 truncate" title={entry.error}>error: {entry.error}</div>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
+        )}
 
         {/* Dynamic Canvas Space */}
         <div className="flex-1 p-6 flex flex-col relative overflow-hidden">

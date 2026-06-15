@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -41,6 +42,7 @@ func (s *Server) Start(addr string) error {
 	mux.HandleFunc("POST /api/tools/delete", s.handleDeleteTool)
 	mux.HandleFunc("POST /api/tools/execute", s.handleExecuteTool)
 	mux.HandleFunc("GET /api/tools/ui/{name}", s.handleLoadToolUI)
+	mux.HandleFunc("GET /api/tools/logs/{name}", s.handleToolLogs)
 	mux.HandleFunc("POST /api/memory/write", s.handleMemoryWrite)
 	mux.HandleFunc("POST /api/memory/read", s.handleMemoryRead)
 	mux.HandleFunc("GET /api/config", s.handleGetConfig)
@@ -431,16 +433,70 @@ func (s *Server) handleExecuteTool(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	output, err := registry.RunTool(r.Context(), tool, req.Inputs)
+	res, err := registry.RunToolWithResult(r.Context(), tool, req.Inputs, registry.DefaultExecutionTimeout)
 	if err != nil {
 		http.Error(w, fmt.Sprintf("failed to execute tool: %v", err), http.StatusInternalServerError)
+		return
+	}
+
+	entry := registry.ExecutionLogEntry{
+		Timestamp:  time.Now(),
+		ToolName:   req.ToolName,
+		Mode:       "ui_invocation",
+		Input:      req.Inputs,
+		Stdout:     res.Stdout,
+		Stderr:     res.Stderr,
+		ExitCode:   res.ExitCode,
+		DurationMs: res.DurationMs,
+		TimedOut:   res.TimedOut,
+		Success:    res.ExitCode == 0 && !res.TimedOut,
+	}
+	if res.TimedOut {
+		entry.Error = fmt.Sprintf("execution timed out after %s", registry.DefaultExecutionTimeout)
+	}
+	_ = registry.AppendExecutionLog(s.fsMgr.LogsDir, req.ToolName, entry)
+
+	if res.TimedOut {
+		http.Error(w, fmt.Sprintf("tool execution timed out after %s (stderr: %s)", registry.DefaultExecutionTimeout, strings.TrimSpace(res.Stderr)), http.StatusInternalServerError)
+		return
+	}
+	if res.ExitCode != 0 {
+		http.Error(w, fmt.Sprintf("tool execution failed: exit status %d (stderr: %s)", res.ExitCode, strings.TrimSpace(res.Stderr)), http.StatusInternalServerError)
 		return
 	}
 
 	w.Header().Set("Content-Type", "application/json")
 	resp := map[string]string{
 		"status": "success",
-		"output": output,
+		"output": res.Stdout,
+	}
+	json.NewEncoder(w).Encode(resp)
+}
+
+func (s *Server) handleToolLogs(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if name == "" {
+		http.Error(w, "tool name is required", http.StatusBadRequest)
+		return
+	}
+
+	limit := 10
+	if l := r.URL.Query().Get("limit"); l != "" {
+		if parsed, err := strconv.Atoi(l); err == nil && parsed > 0 {
+			limit = parsed
+		}
+	}
+
+	logs, err := registry.ReadExecutionLogs(s.fsMgr.LogsDir, name, limit)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("failed to read tool logs: %v", err), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	resp := map[string]any{
+		"tool_name": name,
+		"logs":      logs,
 	}
 	json.NewEncoder(w).Encode(resp)
 }
