@@ -2,44 +2,64 @@ package registry
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 )
 
-// GenerateAutoUI automatically generates ui.html and ui.js content from the tool manifest's input schema
+// GenerateAutoUI automatically generates ui.html and ui.js content from the tool manifest's input schema.
+// Output uses CSS variables (--gs-*) injected by the host iframe to stay consistent with the active theme.
+// Required fields are listed first, remaining fields are alphabetical, for stable output across runs.
 func GenerateAutoUI(manifest ToolManifest) (string, string) {
 	var html strings.Builder
 	var js strings.Builder
 
-	// Setup UI HTML
-	html.WriteString(fmt.Sprintf(`<div class="p-6 font-mono text-slate-100 max-w-xl mx-auto bg-slate-900 border border-cyan-500/20 shadow-lg shadow-cyan-500/5 relative">
-  <h2 class="text-xl font-bold uppercase tracking-wider text-cyan-400 mb-1">%s</h2>
-  <p class="text-xs text-slate-400 mb-6 uppercase">%s</p>
-  
-  <div class="space-y-4">`, manifest.Name, manifest.Description))
+	html.WriteString(fmt.Sprintf(`<div style="padding:24px;font-family:inherit;max-width:540px;margin:0 auto;background:var(--gs-panel);border:1px solid var(--gs-border)">
+  <h2 style="font-size:18px;font-weight:bold;text-transform:uppercase;letter-spacing:0.1em;color:var(--gs-blueprint);margin:0 0 4px">%s</h2>
+  <p style="font-size:11px;color:var(--gs-ink);opacity:0.55;margin:0 0 24px;text-transform:uppercase;letter-spacing:0.05em">%s</p>
+  <div style="display:flex;flex-direction:column;gap:16px">`, manifest.Name, manifest.Description))
 
 	properties, _ := manifest.InputSchema["properties"].(map[string]any)
 	required, _ := manifest.InputSchema["required"].([]any)
-	isRequired := func(name string) bool {
-		for _, req := range required {
-			if str, ok := req.(string); ok && str == name {
-				return true
-			}
+
+	requiredSet := make(map[string]bool)
+	for _, req := range required {
+		if str, ok := req.(string); ok {
+			requiredSet[str] = true
 		}
-		return false
 	}
 
-	var fields []string
+	// Stable ordering: required fields first (in required-list order), then optional alphabetically.
+	var orderedFields []string
+	seenRequired := make(map[string]bool)
+	for _, req := range required {
+		if str, ok := req.(string); ok {
+			if _, exists := properties[str]; exists {
+				orderedFields = append(orderedFields, str)
+				seenRequired[str] = true
+			}
+		}
+	}
+	var optionals []string
+	for name := range properties {
+		if !seenRequired[name] {
+			optionals = append(optionals, name)
+		}
+	}
+	sort.Strings(optionals)
+	orderedFields = append(orderedFields, optionals...)
 
-	for name, propVal := range properties {
+	for _, name := range orderedFields {
+		propVal, ok := properties[name]
+		if !ok {
+			continue
+		}
 		prop, ok := propVal.(map[string]any)
 		if !ok {
 			continue
 		}
 
-		fields = append(fields, name)
-
 		label := name
-		if isRequired(name) {
+		if requiredSet[name] {
 			label = label + " *"
 		}
 
@@ -49,11 +69,11 @@ func GenerateAutoUI(manifest ToolManifest) (string, string) {
 
 		html.WriteString(fmt.Sprintf(`
     <div>
-      <label class="block text-xs uppercase tracking-wider text-cyan-300 font-bold mb-1">%s</label>`, label))
+      <label style="display:block;font-size:10px;text-transform:uppercase;letter-spacing:0.1em;color:var(--gs-blueprint);font-weight:bold;margin-bottom:4px">%s</label>`, label))
 
 		if len(enumList) > 0 {
 			html.WriteString(fmt.Sprintf(`
-      <select id="input_%s" class="w-full bg-slate-950 border border-cyan-500/20 text-slate-100 px-3 py-2 text-xs focus:border-cyan-400 focus:outline-none">`, name))
+      <select id="input_%s" style="width:100%%;background:var(--gs-bg);border:1px solid var(--gs-border);color:var(--gs-ink);padding:8px 12px;font-family:inherit;font-size:12px;outline:none">`, name))
 			for _, val := range enumList {
 				html.WriteString(fmt.Sprintf(`
         <option value="%v">%v</option>`, val, val))
@@ -62,48 +82,47 @@ func GenerateAutoUI(manifest ToolManifest) (string, string) {
       </select>`)
 		} else if propType == "boolean" {
 			html.WriteString(fmt.Sprintf(`
-      <input type="checkbox" id="input_%s" class="mr-2 bg-slate-950 border border-cyan-500/20 text-cyan-500 focus:ring-0">`, name))
+      <input type="checkbox" id="input_%s" style="margin-right:8px;accent-color:var(--gs-blueprint)">`, name))
 		} else if name == "data" || name == "text" || name == "content" || name == "plaintext" || name == "ciphertext" || strings.Contains(strings.ToLower(desc), "long") {
 			html.WriteString(fmt.Sprintf(`
-      <textarea id="input_%s" rows="4" class="w-full bg-slate-950 border border-cyan-500/20 text-slate-100 px-3 py-2 text-xs focus:border-cyan-400 focus:outline-none resize-none" placeholder="%s"></textarea>`, name, desc))
+      <textarea id="input_%s" rows="4" style="width:100%%;background:var(--gs-bg);border:1px solid var(--gs-border);color:var(--gs-ink);padding:8px 12px;font-family:inherit;font-size:12px;outline:none;resize:vertical" placeholder="%s"></textarea>`, name, desc))
 		} else {
 			inputType := "text"
 			if propType == "integer" || propType == "number" {
 				inputType = "number"
 			}
 			html.WriteString(fmt.Sprintf(`
-      <input type="%s" id="input_%s" class="w-full bg-slate-950 border border-cyan-500/20 text-slate-100 px-3 py-2 text-xs focus:border-cyan-400 focus:outline-none" placeholder="%s">`, inputType, name, desc))
+      <input type="%s" id="input_%s" style="width:100%%;background:var(--gs-bg);border:1px solid var(--gs-border);color:var(--gs-ink);padding:8px 12px;font-family:inherit;font-size:12px;outline:none" placeholder="%s">`, inputType, name, desc))
 		}
 
 		if desc != "" && !(name == "data" || name == "text" || name == "content" || name == "plaintext" || name == "ciphertext" || strings.Contains(strings.ToLower(desc), "long")) {
 			html.WriteString(fmt.Sprintf(`
-      <p class="text-[10px] text-slate-500 mt-0.5">%s</p>`, desc))
+      <p style="font-size:10px;color:var(--gs-ink);opacity:0.45;margin:4px 0 0">%s</p>`, desc))
 		}
 
 		html.WriteString(`
     </div>`)
 	}
 
-	// Add execution button and output textarea
 	html.WriteString(fmt.Sprintf(`
-    <button onclick="runAutoTool()" class="w-full mt-6 bg-cyan-950 hover:bg-cyan-900 border border-cyan-400 text-cyan-400 py-2.5 text-xs font-bold uppercase tracking-widest transition-all">
+    <button onclick="runAutoTool()" style="width:100%%;margin-top:24px;background:var(--gs-blueprint);color:#ffffff;border:none;padding:10px 16px;font-family:inherit;font-size:11px;font-weight:bold;text-transform:uppercase;letter-spacing:0.1em;cursor:pointer">
       EXECUTE CAPABILITY
     </button>
-    
-    <div class="mt-6 pt-4 border-t border-cyan-500/10">
-      <label class="block text-xs uppercase tracking-wider text-cyan-300 font-bold mb-1">STDOUT / RESULT</label>
-      <textarea id="auto_output" rows="5" class="w-full bg-slate-950 border border-cyan-500/20 text-green-400 px-3 py-2 text-xs font-mono focus:outline-none" readonly placeholder="Result output will display here..."></textarea>
+
+    <div style="margin-top:24px;padding-top:16px;border-top:1px solid var(--gs-border)">
+      <label style="display:block;font-size:10px;text-transform:uppercase;letter-spacing:0.1em;color:var(--gs-blueprint);font-weight:bold;margin-bottom:4px">STDOUT / RESULT</label>
+      <textarea id="auto_output" rows="5" style="width:100%%;background:var(--gs-bg);border:1px solid var(--gs-border);color:#22c55e;padding:8px 12px;font-family:monospace;font-size:12px;outline:none;resize:none" readonly placeholder="Result output will display here..."></textarea>
     </div>
   </div>
 </div>`))
 
-	// Setup JS
+	// JS: gather inputs in the same stable order
 	js.WriteString(`async function runAutoTool() {
   document.getElementById('auto_output').value = "Executing command...";
   const inputs = {};
 `)
 
-	for _, name := range fields {
+	for _, name := range orderedFields {
 		propType := ""
 		if prop, ok := properties[name].(map[string]any); ok {
 			propType, _ = prop["type"].(string)

@@ -59,6 +59,38 @@ func lowercaseSchemaTypes(val any) any {
 	}
 }
 
+// dummyThoughtSignature is Google's documented escape hatch for Gemini 3's
+// mandatory thought_signature requirement on the first function call of each
+// step (see https://ai.google.dev/gemini-api/docs/thought-signatures). When a
+// turn's first tool call has none - e.g. a cold-start turn with no prior
+// reasoning trace to sign - sending it back unsigned gets the *next* request
+// rejected with a 400. Setting this dummy value tells Gemini to skip
+// validation for that call instead.
+const dummyThoughtSignature = "skip_thought_signature_validator"
+
+func toolCallThoughtSignature(tc ToolCall) string {
+	extraContent, ok := tc.ExtraFields["extra_content"].(map[string]any)
+	if !ok {
+		return ""
+	}
+	google, ok := extraContent["google"].(map[string]any)
+	if !ok {
+		return ""
+	}
+	sig, _ := google["thought_signature"].(string)
+	return sig
+}
+
+func withDummyThoughtSignature(tc ToolCall) ToolCall {
+	newExtra := make(map[string]any, len(tc.ExtraFields)+1)
+	for k, v := range tc.ExtraFields {
+		newExtra[k] = v
+	}
+	newExtra["extra_content"] = map[string]any{"google": map[string]any{"thought_signature": dummyThoughtSignature}}
+	tc.ExtraFields = newExtra
+	return tc
+}
+
 func SanitizeHistory(history []Message) []Message {
 	if len(history) == 0 {
 		return history
@@ -93,6 +125,8 @@ func SanitizeHistory(history []Message) []Message {
 				msg.ToolCalls = validToolCalls
 				if len(msg.ToolCalls) == 0 {
 					msg.ToolCalls = nil
+				} else if toolCallThoughtSignature(msg.ToolCalls[0]) == "" {
+					msg.ToolCalls[0] = withDummyThoughtSignature(msg.ToolCalls[0])
 				}
 			}
 			if msg.Role == "tool" && msg.Content == "" {
@@ -245,12 +279,23 @@ func MapTools(reg *registry.Registry) []ChatTool {
 						"description": "Filename of the backend execution script, e.g. 'main.go', 'script.py', 'runner.sh'.",
 					},
 					"ui_html": map[string]any{
-						"type":        "string",
-						"description": "Optional HTML mockup to represent the tool's frontend visualization UI.",
+						"type": "string",
+						"description": `Optional HTML body content for the tool's frontend UI. ` +
+							`Style guide — "Glass Schematic" design system: ` +
+							`CSS variables --gs-bg (background), --gs-panel (card bg), --gs-ink (text), --gs-blueprint (accent color), --gs-border (border), --gs-muted (subtle fill) ` +
+							`are injected by the host iframe and automatically adapt to the active light/dark theme. ` +
+							`Rules: (1) 0px border-radius everywhere — host CSS enforces * { border-radius:0 !important }; ` +
+							`(2) labels: uppercase, 10px, letter-spacing:0.1em, color:var(--gs-blueprint); ` +
+							`(3) inputs/selects/textareas: background:var(--gs-bg), border:1px solid var(--gs-border), color:var(--gs-ink), focus outline via border-color:var(--gs-blueprint); ` +
+							`(4) primary buttons: background:var(--gs-blueprint), color:#ffffff, uppercase tracked text, no border; ` +
+							`(5) panels/cards: background:var(--gs-panel) with var(--gs-border) border; ` +
+							`(6) Tailwind CDN is loaded — use layout utilities freely but use --gs-* inline styles for all colors, not hardcoded hex; ` +
+							`(7) technical minimal aesthetic, no rounded/bubbly consumer UI. ` +
+							`window.executeTool(toolName, inputs) is available for calling the backend.`,
 					},
 					"ui_js": map[string]any{
 						"type":        "string",
-						"description": "Optional JS interactivity logic to run alongside ui.html.",
+						"description": "Optional JS interactivity logic to run alongside ui.html. The window.executeTool(toolName, inputs) async function is available to invoke the tool's backend.",
 					},
 				},
 				"required": []any{"tool_name", "manifest_yaml"},
@@ -370,6 +415,14 @@ func RunAgentLoop(ctx context.Context, history []Message, reg *registry.Registry
 	}
 
 	for iter := 0; iter < maxIterations; iter++ {
+		// Respect client disconnects between iterations
+		select {
+		case <-ctx.Done():
+			eventChan <- Event{Type: "error", Content: "request cancelled"}
+			return currentHistory, ctx.Err()
+		default:
+		}
+
 		// Map current active tools from registry
 		chatTools := MapTools(reg)
 
@@ -583,6 +636,16 @@ func handleNativeTool(ctx context.Context, name string, inputs map[string]any, r
 		}
 
 		toolDir := filepath.Join(fsMgr.ToolsDir, toolName)
+
+		// Backup existing tool directory before overwriting
+		if _, statErr := os.Stat(toolDir); statErr == nil {
+			backupDir := toolDir + ".bak"
+			_ = os.RemoveAll(backupDir)
+			if copyErr := copyDir(toolDir, backupDir); copyErr != nil {
+				log.Printf("Warning: failed to backup tool %s: %v", toolName, copyErr)
+			}
+		}
+
 		if err := os.MkdirAll(toolDir, 0755); err != nil {
 			return "", err
 		}
@@ -773,4 +836,26 @@ func handleNativeTool(ctx context.Context, name string, inputs map[string]any, r
 	default:
 		return "", fmt.Errorf("unknown native tool: %s", name)
 	}
+}
+
+// copyDir recursively copies src into dst.
+func copyDir(src, dst string) error {
+	return filepath.Walk(src, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, rel)
+		if info.IsDir() {
+			return os.MkdirAll(target, info.Mode())
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(target, data, info.Mode())
+	})
 }

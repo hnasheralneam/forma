@@ -1,44 +1,130 @@
 @import "tailwindcss";
 
+/* ═══════════════════════════════════════════════════════════
+   FORMA DESIGN TOKENS — CSS custom properties
+   Dark  = Glass Schematic: Cyanotype Blueprint (default)
+   Light = Engineering Drawing: Blueprint on Paper
+   ═══════════════════════════════════════════════════════════ */
+
+:root {
+  /* ── Palette ───────────────────────────────────────────── */
+  --forma-void-deep:         #080D19;
+  --forma-void-light:        #0B1426;
+  --forma-ink:               #F8FAFC;
+  --forma-blueprint:         #60A5FA;
+  --forma-cobalt:            #1E5AFF;
+  --forma-cobalt-hover:      #0A3BCC;
+  --forma-blueprint-muted:   rgba(96, 165, 250, 0.10);
+  --forma-blueprint-line:    rgba(96, 165, 250, 0.05);
+  --forma-alert-success:     #00FF66;
+  /* ── Surface ───────────────────────────────────────────── */
+  --forma-grid-major:        rgba(96, 165, 250, 0.15);
+  --forma-grid-minor:        rgba(96, 165, 250, 0.05);
+  --forma-glass-bg:          rgba(11, 20, 38, 0.60);
+  --forma-glass-border:      rgba(96, 165, 250, 0.15);
+  --forma-glass-accent:      #60A5FA;
+  /* ── Interaction ───────────────────────────────────────── */
+  --forma-crosshair:         rgba(96, 165, 250, 0.30);
+  --forma-crosshair-hover:   #60A5FA;
+  --forma-hover-shadow:      rgba(96, 165, 250, 0.08);
+  --forma-hover-border:      rgba(96, 165, 250, 0.40);
+  --forma-btn-bg:            rgba(96, 165, 250, 0.02);
+  --forma-btn-hover-bg:      rgba(96, 165, 250, 0.10);
+  --forma-btn-glow:          rgba(96, 165, 250, 0.40);
+  /* ── Scrollbar / UI ────────────────────────────────────── */
+  --forma-scrollbar-track:   #080D19;
+  --forma-scrollbar-thumb:   rgba(96, 165, 250, 0.20);
+  --forma-scrollbar-active:  #60A5FA;
+  --forma-scan-line:         rgba(30, 90, 255, 0.40);
+  --forma-scan-opacity:      0.5;
+  --forma-glow:              rgba(96, 165, 250, 0.60);
+  --forma-glow-cobalt:       rgba(30, 90, 255, 0.80);
+}
+
+/* Light theme — Engineering Drawing: Blueprint on Paper */
+[data-theme="light"] {
+  --forma-void-deep:         #EBF0FB;
+  --forma-void-light:        #F5F8FF;
+  --forma-ink:               #0B1426;
+  --forma-blueprint:         #1B58FF;
+  --forma-cobalt:            #1B58FF;
+  --forma-cobalt-hover:      #0A3BCC;
+  --forma-blueprint-muted:   rgba(27, 88, 255, 0.08);
+  --forma-blueprint-line:    rgba(27, 88, 255, 0.04);
+  --forma-alert-success:     #00A843;
+  --forma-grid-major:        rgba(27, 88, 255, 0.10);
+  --forma-grid-minor:        rgba(27, 88, 255, 0.04);
+  --forma-glass-bg:          rgba(255, 255, 255, 0.75);
+  --forma-glass-border:      rgba(27, 88, 255, 0.15);
+  --forma-glass-accent:      #1B58FF;
+  --forma-crosshair:         rgba(27, 88, 255, 0.25);
+  --forma-crosshair-hover:   #1B58FF;
+  --forma-hover-shadow:      rgba(27, 88, 255, 0.06);
+  --forma-hover-border:      rgba(27, 88, 255, 0.40);
+  --forma-btn-bg:            rgba(27, 88, 255, 0.03);
+  --forma-btn-hover-bg:      rgba(27, 88, 255, 0.08);
+  --forma-btn-glow:          rgba(27, 88, 255, 0.30);
+  --forma-scrollbar-track:   #EBF0FB;
+  --forma-scrollbar-thumb:   rgba(27, 88, 255, 0.20);
+  --forma-scrollbar-active:  #1B58FF;
+  --forma-scan-line:         rgba(27, 88, 255, 0.25);
+  --forma-scan-opacity:      0.30;
+  --forma-glow:              rgba(27, 88, 255, 0.50);
+  --forma-glow-cobalt:       rgba(27, 88, 255, 0.60);
+}
+
+/* ═══════════════════════════════════════════════════════════
+   BASE
+   ═══════════════════════════════════════════════════════════ */
+
 @layer base {
   body {
-    background-color: #080D19;
-    color: #F8FAFC;
+    background-color: var(--forma-void-deep);
+    color: var(--forma-ink);
     font-family: 'JetBrains Mono', 'Space Grotesk', monospace;
     overflow-x: hidden;
   }
 }
 
-/* Glass Schematic Blueprint Grid Background */
+/* ═══════════════════════════════════════════════════════════
+   GLASS SCHEMATIC BLUEPRINT GRID
+   ═══════════════════════════════════════════════════════════ */
+
 .drafting-grid {
-  background-image: 
-    linear-gradient(rgba(96, 165, 250, 0.15) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(96, 165, 250, 0.15) 1px, transparent 1px),
-    linear-gradient(rgba(96, 165, 250, 0.05) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(96, 165, 250, 0.05) 1px, transparent 1px);
+  background-image:
+    linear-gradient(var(--forma-grid-major) 1px, transparent 1px),
+    linear-gradient(90deg, var(--forma-grid-major) 1px, transparent 1px),
+    linear-gradient(var(--forma-grid-minor) 1px, transparent 1px),
+    linear-gradient(90deg, var(--forma-grid-minor) 1px, transparent 1px);
   background-size: 100px 100px, 100px 100px, 20px 20px, 20px 20px;
-  background-color: #080D19;
+  background-color: var(--forma-void-deep);
   background-position: -1px -1px, -1px -1px, -1px -1px, -1px -1px;
 }
 
-/* Glass Panels with absolutely 0px border-radius and light blue outline */
+/* ═══════════════════════════════════════════════════════════
+   GLASS PANELS — 0px border-radius, heavy backdrop blur
+   ═══════════════════════════════════════════════════════════ */
+
 .glass-panel {
-  background: rgba(11, 20, 38, 0.6);
+  background: var(--forma-glass-bg);
   backdrop-filter: blur(16px);
-  border: 1px solid rgba(96, 165, 250, 0.15);
+  border: 1px solid var(--forma-glass-border);
   border-radius: 0px;
 }
 
 .glass-panel-accent {
-  border-left: 2px solid #60A5FA;
+  border-left: 2px solid var(--forma-glass-accent);
 }
 
-/* Sharp buttons that light up with a light blue outline and corner crosshairs */
+/* ═══════════════════════════════════════════════════════════
+   BUTTONS
+   ═══════════════════════════════════════════════════════════ */
+
 .btn-sharp {
   position: relative;
-  border: 1px solid rgba(96, 165, 250, 0.3);
-  background: rgba(96, 165, 250, 0.02);
-  color: #60A5FA;
+  border: 1px solid var(--forma-crosshair);
+  background: var(--forma-btn-bg);
+  color: var(--forma-blueprint);
   font-family: 'Space Grotesk', sans-serif;
   font-weight: bold;
   text-transform: uppercase;
@@ -48,32 +134,39 @@
 }
 
 .btn-sharp:hover {
-  background: rgba(96, 165, 250, 0.1);
-  border-color: #60A5FA;
-  box-shadow: 0 0 10px rgba(96, 165, 250, 0.4);
+  background: var(--forma-btn-hover-bg);
+  border-color: var(--forma-blueprint);
+  box-shadow: 0 0 10px var(--forma-btn-glow);
 }
 
 .btn-cobalt {
-  background-color: #1E5AFF;
-  color: #F8FAFC;
+  background-color: var(--forma-cobalt);
+  color: #ffffff;
   transition: all 0.2s ease-in-out;
-  box-shadow: 0 0 15px rgba(30, 90, 255, 0.3);
+  box-shadow: 0 0 15px color-mix(in srgb, var(--forma-cobalt) 30%, transparent);
 }
 
 .btn-cobalt:hover {
-  background-color: #0A3BCC;
-  box-shadow: 0 0 25px rgba(30, 90, 255, 0.6);
+  background-color: var(--forma-cobalt-hover);
+  box-shadow: 0 0 25px color-mix(in srgb, var(--forma-cobalt) 60%, transparent);
 }
 
+/* ═══════════════════════════════════════════════════════════
+   TEXT EFFECTS
+   ═══════════════════════════════════════════════════════════ */
+
 .text-glow {
-  text-shadow: 0 0 8px rgba(96, 165, 250, 0.6);
+  text-shadow: 0 0 8px var(--forma-glow);
 }
 
 .text-glow-cobalt {
-  text-shadow: 0 0 8px rgba(30, 90, 255, 0.8);
+  text-shadow: 0 0 8px var(--forma-glow-cobalt);
 }
 
-/* Crosshair corner decoration to simulate CAD drawing elements */
+/* ═══════════════════════════════════════════════════════════
+   CROSSHAIR CORNERS — simulate CAD bounding boxes
+   ═══════════════════════════════════════════════════════════ */
+
 .crosshairs {
   transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.25s ease, border-color 0.25s ease;
 }
@@ -84,7 +177,7 @@
   position: absolute;
   width: 4px;
   height: 4px;
-  border-color: rgba(96, 165, 250, 0.3);
+  border-color: var(--forma-crosshair);
   border-style: solid;
   pointer-events: none;
   transition: border-color 0.25s ease, width 0.25s ease, height 0.25s ease;
@@ -102,71 +195,49 @@
   border-width: 0 1px 1px 0;
 }
 
-/* Hover effects for crosshairs */
 .crosshairs:hover {
   transform: translateY(-2px);
-  box-shadow: 0 4px 20px rgba(96, 165, 250, 0.08);
-  border-color: rgba(96, 165, 250, 0.4);
+  box-shadow: 0 4px 20px var(--forma-hover-shadow);
+  border-color: var(--forma-hover-border);
 }
 
-.crosshairs:hover::before {
-  width: 8px;
-  height: 8px;
-  border-color: #60A5FA;
-}
-
+.crosshairs:hover::before,
 .crosshairs:hover::after {
   width: 8px;
   height: 8px;
-  border-color: #60A5FA;
+  border-color: var(--forma-crosshair-hover);
 }
 
-/* Keyframe Animations */
+/* ═══════════════════════════════════════════════════════════
+   ANIMATIONS
+   ═══════════════════════════════════════════════════════════ */
+
 @keyframes slide-in-fade {
-  from {
-    opacity: 0;
-    transform: translateY(12px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
+  from { opacity: 0; transform: translateY(12px); }
+  to   { opacity: 1; transform: translateY(0);    }
 }
-
 .animate-slide-in {
   animation: slide-in-fade 0.35s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 @keyframes fade-in {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
+  from { opacity: 0; }
+  to   { opacity: 1; }
 }
-
 .animate-fade-in {
   animation: fade-in 0.2s ease-out forwards;
 }
 
 @keyframes scale-in {
-  from {
-    opacity: 0;
-    transform: scale(0.96) translateY(-8px);
-  }
-  to {
-    opacity: 1;
-    transform: scale(1) translateY(0);
-  }
+  from { opacity: 0; transform: scale(0.96) translateY(-8px); }
+  to   { opacity: 1; transform: scale(1)    translateY(0);    }
 }
-
 .animate-scale-in {
   animation: scale-in 0.35s cubic-bezier(0.34, 1.56, 0.64, 1) forwards;
 }
 
 @keyframes scanline {
-  0% { transform: translateY(-100%); }
+  0%   { transform: translateY(-100%); }
   100% { transform: translateY(100vh); }
 }
 
@@ -176,16 +247,16 @@
   left: 0;
   right: 0;
   height: 2px;
-  background: linear-gradient(to right, transparent, rgba(30, 90, 255, 0.4), transparent);
+  background: linear-gradient(to right, transparent, var(--forma-scan-line), transparent);
   animation: scanline 8s linear infinite;
   pointer-events: none;
   z-index: 50;
-  opacity: 0.5;
+  opacity: var(--forma-scan-opacity);
 }
 
 @keyframes pulse-glow {
   0%, 100% { opacity: 1; box-shadow: 0 0 8px currentColor; }
-  50% { opacity: 0.5; box-shadow: 0 0 2px currentColor; }
+  50%       { opacity: 0.5; box-shadow: 0 0 2px currentColor; }
 }
 
 .led-indicator {
@@ -193,20 +264,41 @@
   animation: pulse-glow 2s infinite ease-in-out;
 }
 
-/* Scrollbar styling */
-::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+@keyframes progressBar {
+  0%   { transform: translateX(-100%); }
+  100% { transform: translateX(300%);  }
+}
+.animate-progress-bar {
+  animation: progressBar 1.5s ease-in-out infinite alternate;
 }
 
-::-webkit-scrollbar-track {
-  background: #080D19;
+/* ═══════════════════════════════════════════════════════════
+   LAYOUT UTILITIES
+   ═══════════════════════════════════════════════════════════ */
+
+.resize-handle {
+  cursor: col-resize;
+  user-select: none;
+  flex-shrink: 0;
 }
 
-::-webkit-scrollbar-thumb {
-  background: rgba(96, 165, 250, 0.2);
+@keyframes slide-in-left {
+  from { transform: translateX(-100%); opacity: 0; }
+  to   { transform: translateX(0);     opacity: 1; }
+}
+.animate-slide-in-left {
+  animation: slide-in-left 0.25s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
-::-webkit-scrollbar-thumb:hover {
-  background: #60A5FA;
+.palette-backdrop {
+  animation: fade-in 0.15s ease-out forwards;
 }
+
+/* ═══════════════════════════════════════════════════════════
+   SCROLLBARS
+   ═══════════════════════════════════════════════════════════ */
+
+::-webkit-scrollbar        { width: 6px; height: 6px; }
+::-webkit-scrollbar-track  { background: var(--forma-scrollbar-track); }
+::-webkit-scrollbar-thumb  { background: var(--forma-scrollbar-thumb); }
+::-webkit-scrollbar-thumb:hover { background: var(--forma-scrollbar-active); }

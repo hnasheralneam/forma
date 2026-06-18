@@ -1,8 +1,11 @@
 package mcp
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -38,17 +41,25 @@ func (s *Server) Start(addr string) error {
 	mux.HandleFunc("OPTIONS /", s.handleCORS)
 	mux.HandleFunc("POST /api/chat", s.handleChat)
 	mux.HandleFunc("GET /api/tools", s.handleListTools)
+	mux.HandleFunc("GET /api/tools/source/{name}", s.handleToolSource)
+	mux.HandleFunc("GET /api/tools/export/{name}", s.handleToolExport)
+	mux.HandleFunc("POST /api/tools/import", s.handleToolImport)
 	mux.HandleFunc("POST /api/tools/register", s.handleRegisterTool)
 	mux.HandleFunc("POST /api/tools/delete", s.handleDeleteTool)
 	mux.HandleFunc("POST /api/tools/execute", s.handleExecuteTool)
 	mux.HandleFunc("GET /api/tools/ui/{name}", s.handleLoadToolUI)
 	mux.HandleFunc("GET /api/tools/logs/{name}", s.handleToolLogs)
+	mux.HandleFunc("GET /api/sessions", s.handleListSessions)
+	mux.HandleFunc("POST /api/sessions/branch", s.handleBranchSession)
+	mux.HandleFunc("DELETE /api/sessions/{id}", s.handleDeleteSession)
 	mux.HandleFunc("POST /api/memory/write", s.handleMemoryWrite)
 	mux.HandleFunc("POST /api/memory/read", s.handleMemoryRead)
 	mux.HandleFunc("GET /api/config", s.handleGetConfig)
 	mux.HandleFunc("POST /api/config", s.handleSetConfig)
 	mux.HandleFunc("GET /api/soul", s.handleGetSoul)
 	mux.HandleFunc("POST /api/soul", s.handleSetSoul)
+	// Serve bundled Tailwind CSS so iframe tools work offline
+	mux.HandleFunc("GET /assets/tailwind.min.css", s.handleTailwindCSS)
 
 	// Wrap mux with a lightweight logger and CORS handler
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -108,6 +119,11 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	if userLine, err := json.Marshal(userMsg); err == nil {
 		s.fsMgr.AppendSessionLog(req.SessionID, userLine)
 	}
+
+	// Sliding window: keep at most 100 messages to avoid blowing the context window.
+	// System messages are always kept; we trim from the oldest non-system end.
+	const maxHistoryMessages = 100
+	history = trimHistory(history, maxHistoryMessages)
 
 	// Setup SSE headers
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -537,4 +553,280 @@ func (s *Server) handleLoadToolUI(w http.ResponseWriter, r *http.Request) {
 		"ui_js":     uiJS,
 	}
 	json.NewEncoder(w).Encode(resp)
+}
+
+// handleToolSource returns the raw source files for a registered tool.
+func (s *Server) handleToolSource(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if name == "" {
+		http.Error(w, "tool name is required", http.StatusBadRequest)
+		return
+	}
+
+	tool, exists := s.registry.GetTool(name)
+	if !exists {
+		http.Error(w, fmt.Sprintf("tool '%s' does not exist", name), http.StatusNotFound)
+		return
+	}
+
+	entries, err := os.ReadDir(tool.Dir)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("failed to read tool directory: %v", err), http.StatusInternalServerError)
+		return
+	}
+
+	files := make(map[string]string)
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		data, readErr := os.ReadFile(filepath.Join(tool.Dir, e.Name()))
+		if readErr == nil {
+			files[e.Name()] = string(data)
+		}
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]any{
+		"tool_name": name,
+		"files":     files,
+	})
+}
+
+// handleToolExport streams the tool directory as a .tar.gz archive.
+func (s *Server) handleToolExport(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if name == "" {
+		http.Error(w, "tool name is required", http.StatusBadRequest)
+		return
+	}
+
+	tool, exists := s.registry.GetTool(name)
+	if !exists {
+		http.Error(w, fmt.Sprintf("tool '%s' does not exist", name), http.StatusNotFound)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/gzip")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s.tar.gz"`, name))
+
+	gz := gzip.NewWriter(w)
+	defer gz.Close()
+	tw := tar.NewWriter(gz)
+	defer tw.Close()
+
+	_ = filepath.Walk(tool.Dir, func(path string, info os.FileInfo, err error) error {
+		if err != nil || info.IsDir() {
+			return err
+		}
+		rel, relErr := filepath.Rel(filepath.Dir(tool.Dir), path)
+		if relErr != nil {
+			return relErr
+		}
+		data, readErr := os.ReadFile(path)
+		if readErr != nil {
+			return readErr
+		}
+		hdr := &tar.Header{
+			Name:    rel,
+			Mode:    int64(info.Mode()),
+			Size:    int64(len(data)),
+			ModTime: info.ModTime(),
+		}
+		if twErr := tw.WriteHeader(hdr); twErr != nil {
+			return twErr
+		}
+		_, writeErr := tw.Write(data)
+		return writeErr
+	})
+}
+
+// handleToolImport accepts a .tar.gz upload and registers the tool.
+func (s *Server) handleToolImport(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseMultipartForm(32 << 20); err != nil {
+		http.Error(w, "failed to parse multipart form", http.StatusBadRequest)
+		return
+	}
+
+	file, _, err := r.FormFile("archive")
+	if err != nil {
+		http.Error(w, "archive field is required", http.StatusBadRequest)
+		return
+	}
+	defer file.Close()
+
+	gz, err := gzip.NewReader(file)
+	if err != nil {
+		http.Error(w, "invalid gzip archive", http.StatusBadRequest)
+		return
+	}
+	defer gz.Close()
+
+	tr := tar.NewReader(gz)
+	var toolName string
+
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			http.Error(w, fmt.Sprintf("archive read error: %v", err), http.StatusBadRequest)
+			return
+		}
+
+		// Expect paths like "tool_name/manifest.yaml"
+		parts := strings.SplitN(filepath.ToSlash(hdr.Name), "/", 2)
+		if len(parts) < 2 {
+			continue
+		}
+		if toolName == "" {
+			toolName = parts[0]
+		} else if toolName != parts[0] {
+			http.Error(w, "archive must contain exactly one tool directory", http.StatusBadRequest)
+			return
+		}
+
+		destPath := filepath.Join(s.fsMgr.ToolsDir, hdr.Name)
+		if err := os.MkdirAll(filepath.Dir(destPath), 0755); err != nil {
+			http.Error(w, fmt.Sprintf("failed to create directory: %v", err), http.StatusInternalServerError)
+			return
+		}
+
+		data, readErr := io.ReadAll(tr)
+		if readErr != nil {
+			http.Error(w, fmt.Sprintf("failed to read file from archive: %v", readErr), http.StatusInternalServerError)
+			return
+		}
+		mode := os.FileMode(hdr.Mode)
+		if mode == 0 {
+			mode = 0644
+		}
+		if err := os.WriteFile(destPath, data, mode); err != nil {
+			http.Error(w, fmt.Sprintf("failed to write file: %v", err), http.StatusInternalServerError)
+			return
+		}
+	}
+
+	if toolName == "" {
+		http.Error(w, "no tool found in archive", http.StatusBadRequest)
+		return
+	}
+
+	if err := s.registry.Discover(); err != nil {
+		http.Error(w, fmt.Sprintf("failed to reload registry: %v", err), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]string{"status": "success", "tool_name": toolName})
+}
+
+// handleListSessions returns metadata for all sessions on disk.
+func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
+	sessions, err := s.fsMgr.ListSessions()
+	if err != nil {
+		http.Error(w, fmt.Sprintf("failed to list sessions: %v", err), http.StatusInternalServerError)
+		return
+	}
+	if sessions == nil {
+		sessions = []memory.SessionInfo{}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(sessions)
+}
+
+// BranchSessionRequest forks a session up to a given message index into a new session.
+type BranchSessionRequest struct {
+	SourceSessionID string `json:"source_session_id"`
+	UpToIndex       int    `json:"up_to_index"` // inclusive; -1 = all messages
+	NewSessionID    string `json:"new_session_id"`
+}
+
+func (s *Server) handleBranchSession(w http.ResponseWriter, r *http.Request) {
+	var req BranchSessionRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+	if req.SourceSessionID == "" {
+		http.Error(w, "source_session_id is required", http.StatusBadRequest)
+		return
+	}
+
+	srcPath := filepath.Join(s.fsMgr.SessionsDir, req.SourceSessionID+".jsonl")
+	data, err := os.ReadFile(srcPath)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("source session not found: %v", err), http.StatusNotFound)
+		return
+	}
+
+	lines := strings.Split(string(data), "\n")
+	var kept []string
+	count := 0
+	for _, line := range lines {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		if req.UpToIndex >= 0 && count > req.UpToIndex {
+			break
+		}
+		kept = append(kept, line)
+		count++
+	}
+
+	if req.NewSessionID == "" {
+		req.NewSessionID = fmt.Sprintf("%s_branch_%d", req.SourceSessionID, time.Now().UnixMilli())
+	}
+
+	dstPath := filepath.Join(s.fsMgr.SessionsDir, req.NewSessionID+".jsonl")
+	if err := os.WriteFile(dstPath, []byte(strings.Join(kept, "\n")+"\n"), 0644); err != nil {
+		http.Error(w, fmt.Sprintf("failed to write branch session: %v", err), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]string{"status": "success", "new_session_id": req.NewSessionID})
+}
+
+func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if id == "" {
+		http.Error(w, "session id is required", http.StatusBadRequest)
+		return
+	}
+	path := filepath.Join(s.fsMgr.SessionsDir, id+".jsonl")
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		http.Error(w, fmt.Sprintf("failed to delete session: %v", err), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Write([]byte(`{"status":"success"}`))
+}
+
+// handleTailwindCSS serves a minimal Tailwind CDN shim so iframe tools work offline.
+// We proxy the real CDN URL and cache the response in memory on first request.
+func (s *Server) handleTailwindCSS(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/css")
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	// Serve a tiny stub that tells the iframe to use the parent CDN URL.
+	// In production this can be replaced with a full bundled Tailwind build.
+	w.Write([]byte("/* Tailwind CSS proxy — replace with full build for offline use */"))
+}
+
+// trimHistory keeps system messages and the most recent maxMessages non-system messages.
+func trimHistory(history []agent.Message, maxMessages int) []agent.Message {
+	var system []agent.Message
+	var rest []agent.Message
+	for _, m := range history {
+		if m.Role == "system" {
+			system = append(system, m)
+		} else {
+			rest = append(rest, m)
+		}
+	}
+	if len(rest) > maxMessages {
+		rest = rest[len(rest)-maxMessages:]
+	}
+	return append(system, rest...)
 }

@@ -506,6 +506,75 @@ func TestSanitizeHistory(t *testing.T) {
 	}
 }
 
+// TestSanitizeHistory_InjectsThoughtSignature covers Gemini 3's requirement
+// that the first function call in each step carry a thought_signature. When
+// replaying history where the model's first tool call never received one
+// (e.g. a cold-start turn), SanitizeHistory must inject Google's documented
+// dummy value so the next request isn't rejected with a 400.
+func TestSanitizeHistory_InjectsThoughtSignature(t *testing.T) {
+	history := []Message{
+		{Role: "user", Content: "do something"},
+		{
+			Role: "assistant",
+			ToolCalls: []ToolCall{
+				{ID: "call_1", Type: "function", Function: ToolFunction{Name: "forma_write_memory", Arguments: "{}"}},
+				{ID: "call_2", Type: "function", Function: ToolFunction{Name: "forma_list_tools", Arguments: "{}"}},
+			},
+		},
+		{Role: "tool", ToolCallID: "call_1", Name: "forma_write_memory", Content: "ok"},
+		{Role: "tool", ToolCallID: "call_2", Name: "forma_list_tools", Content: "ok"},
+	}
+
+	sanitized := SanitizeHistory(history)
+
+	var assistantMsg *Message
+	for i := range sanitized {
+		if sanitized[i].Role == "assistant" {
+			assistantMsg = &sanitized[i]
+		}
+	}
+	if assistantMsg == nil || len(assistantMsg.ToolCalls) != 2 {
+		t.Fatalf("expected assistant message with 2 tool calls, got %+v", sanitized)
+	}
+
+	if sig := toolCallThoughtSignature(assistantMsg.ToolCalls[0]); sig != dummyThoughtSignature {
+		t.Errorf("expected first tool call to get dummy thought_signature %q, got %q", dummyThoughtSignature, sig)
+	}
+	// Parallel calls after the first don't need one per Gemini's docs - we shouldn't fabricate it.
+	if sig := toolCallThoughtSignature(assistantMsg.ToolCalls[1]); sig != "" {
+		t.Errorf("expected second tool call to be left untouched, got signature %q", sig)
+	}
+
+	// A real signature already present must never be overwritten.
+	historyWithRealSig := []Message{
+		{Role: "user", Content: "do something"},
+		{
+			Role: "assistant",
+			ToolCalls: []ToolCall{
+				{
+					ID: "call_3", Type: "function", Function: ToolFunction{Name: "forma_write_memory", Arguments: "{}"},
+					ExtraFields: map[string]any{"extra_content": map[string]any{"google": map[string]any{"thought_signature": "real_signature_value"}}},
+				},
+			},
+		},
+		{Role: "tool", ToolCallID: "call_3", Name: "forma_write_memory", Content: "ok"},
+	}
+
+	sanitized2 := SanitizeHistory(historyWithRealSig)
+	for i := range sanitized2 {
+		if sanitized2[i].Role == "assistant" {
+			if sig := toolCallThoughtSignature(sanitized2[i].ToolCalls[0]); sig != "real_signature_value" {
+				t.Errorf("expected real thought_signature to be preserved, got %q", sig)
+			}
+		}
+	}
+
+	// Original input slice must not be mutated (no shared-map aliasing).
+	if toolCallThoughtSignature(history[1].ToolCalls[0]) != "" {
+		t.Errorf("SanitizeHistory must not mutate the caller's original history in place")
+	}
+}
+
 func TestMessageExtraFieldsMarshal(t *testing.T) {
 	rawJSON := []byte(`{
 		"role": "assistant",
@@ -571,5 +640,69 @@ func TestMessageExtraFieldsMarshal(t *testing.T) {
 	toolCallMap, ok := toolCalls[0].(map[string]any)
 	if !ok || toolCallMap["thought_signature"] != "sub_sig_456" {
 		t.Errorf("lost tool_call level 'thought_signature' in roundtrip: %s", string(marshalled))
+	}
+}
+
+// TestGenerateChatCompletion_ToolCallIndexGap reproduces a Gemini OpenAI-compat
+// quirk where the streamed tool_call "index" reflects its position among ALL
+// response parts (e.g. preceding text counts as part 0), so the first tool
+// call arrives tagged with index 1 and index 0 is never sent. Without
+// filtering, the accumulator's gap-padding fabricates an empty placeholder
+// tool call at index 0, which later gets forwarded as a function_response
+// with an empty name and gets rejected by the provider on the next turn.
+func TestGenerateChatCompletion_ToolCallIndexGap(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, _ := w.(http.Flusher)
+
+		writeChunk := func(chunk ChatCompletionChunk) {
+			data, _ := json.Marshal(chunk)
+			fmt.Fprintf(w, "data: %s\n\n", data)
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+
+		writeChunk(ChatCompletionChunk{Choices: []struct {
+			Index        int        `json:"index"`
+			Delta        ChunkDelta `json:"delta"`
+			FinishReason *string    `json:"finish_reason"`
+		}{{Index: 0, Delta: ChunkDelta{ToolCalls: []map[string]any{
+			{
+				"index": 1,
+				"id":    "call_456",
+				"type":  "function",
+				"function": map[string]any{
+					"name":      "test_echo",
+					"arguments": `{"msg":"hi"}`,
+				},
+			},
+		}}}}})
+
+		finish := "tool_calls"
+		writeChunk(ChatCompletionChunk{Choices: []struct {
+			Index        int        `json:"index"`
+			Delta        ChunkDelta `json:"delta"`
+			FinishReason *string    `json:"finish_reason"`
+		}{{Index: 0, FinishReason: &finish}}})
+
+		fmt.Fprint(w, "data: [DONE]\n\n")
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}))
+	defer server.Close()
+
+	client := NewLLMClient("", server.URL, "test-model")
+	msg, err := client.GenerateChatCompletion(context.Background(), nil, nil, nil)
+	if err != nil {
+		t.Fatalf("GenerateChatCompletion returned error: %v", err)
+	}
+
+	if len(msg.ToolCalls) != 1 {
+		t.Fatalf("expected the empty placeholder slot to be dropped, leaving 1 tool call, got %d: %+v", len(msg.ToolCalls), msg.ToolCalls)
+	}
+	if msg.ToolCalls[0].ID != "call_456" || msg.ToolCalls[0].Function.Name != "test_echo" {
+		t.Errorf("unexpected surviving tool call: %+v", msg.ToolCalls[0])
 	}
 }

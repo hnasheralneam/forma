@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
+	"os"
 	"strings"
 )
 
@@ -292,6 +294,10 @@ func (c *LLMClient) GenerateChatCompletion(ctx context.Context, history []Messag
 			continue
 		}
 
+		if os.Getenv("FORMA_DEBUG_TOOLCALLS") != "" && len(chunk.Choices) > 0 && len(chunk.Choices[0].Delta.ToolCalls) > 0 {
+			log.Printf("[FORMA_DEBUG_TOOLCALLS] raw chunk: %s", dataStr)
+		}
+
 		if chunk.Error != nil {
 			return nil, fmt.Errorf("LLM stream error: %s (status %s)", chunk.Error.Message, chunk.Error.Status)
 		}
@@ -390,6 +396,22 @@ func (c *LLMClient) GenerateChatCompletion(ctx context.Context, history []Messag
 			}
 		}
 	}
+
+	// Some providers (e.g. Gemini's OpenAI-compat layer) report a tool_call
+	// "index" that reflects its position among ALL response parts (including
+	// preceding text), not just among tool calls. When that index skips ahead,
+	// the padding loop above fabricates empty placeholder slots for the gap.
+	// Drop any slot that never received a real "id" or function name - it's
+	// not an actual tool call, and forwarding it produces a tool-result
+	// message with an empty name, which providers reject on the next turn.
+	realToolCalls := accumulated.ToolCalls[:0]
+	for _, tc := range accumulated.ToolCalls {
+		if tc.ID == "" || tc.Function.Name == "" {
+			continue
+		}
+		realToolCalls = append(realToolCalls, tc)
+	}
+	accumulated.ToolCalls = realToolCalls
 
 	return &accumulated, nil
 }

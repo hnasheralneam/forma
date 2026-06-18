@@ -8,23 +8,23 @@ export default {
     extend: {
       colors: {
         void: {
-          deep: '#080D19',
-          light: '#0B1426',
+          deep:  'var(--forma-void-deep)',
+          light: 'var(--forma-void-light)',
         },
-        ink: '#F8FAFC',
+        ink: 'var(--forma-ink)',
         cobalt: {
-          DEFAULT: '#1E5AFF',
-          hover: '#0A3BCC',
+          DEFAULT: 'var(--forma-cobalt)',
+          hover:   'var(--forma-cobalt-hover)',
         },
         blueprint: {
-          DEFAULT: '#60A5FA',
-          muted: 'rgba(96, 165, 250, 0.1)',
-          line: 'rgba(96, 165, 250, 0.05)',
+          DEFAULT: 'var(--forma-blueprint)',
+          muted:   'var(--forma-blueprint-muted)',
+          line:    'var(--forma-blueprint-line)',
         },
         alert: {
-          warn: '#FF5C00',
-          success: '#00FF66',
-        }
+          warn:    '#FF5C00',
+          success: 'var(--forma-alert-success)',
+        },
       },
       fontFamily: {
         mono: ['JetBrains Mono', 'Fira Code', 'Geist Mono', 'monospace'],
